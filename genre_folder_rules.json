@@ -1,0 +1,4 @@
+{
+  "description": "Folder-name genre fallback. TJA GENRE headers always take priority. Add rules only for folder names you have verified in your Songs directory.",
+  "rules": []
+}
