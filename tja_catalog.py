@@ -348,6 +348,7 @@ class SongRecord:
     course_names: tuple[str, ...]
     encoding: str
     error: str = ""
+    artist_source: str = ""
 
     @property
     def course_count(self) -> int:
@@ -455,6 +456,44 @@ def inspect_tja_for_catalog(
         classify_song_context(tja_path, root, declared_genre)
     )
 
+    # Artist is explicit when ARTIST exists. Many Taiko charts instead put the
+    # source artist in SUBTITLE, often prefixed with -- or ++ for display style.
+    artist = first("ARTIST")
+    artist_source = "ARTIST" if artist else ""
+    if not artist:
+        # Some chart packs localize extension headers (for example ARTISTEN or
+        # ARTISTJA) rather than using the unqualified ARTIST field. Prefer the
+        # common English/Japanese forms, then inspect any remaining ARTIST* key.
+        localized_artist_keys = ["ARTISTEN", "ARTISTJA"]
+        localized_artist_keys.extend(
+            key for key in sorted(values)
+            if key.startswith("ARTIST") and key not in localized_artist_keys
+        )
+        for key in localized_artist_keys:
+            candidate = first(key)
+            if candidate:
+                artist = candidate
+                artist_source = key
+                break
+    if not artist:
+        subtitle_keys = ["SUBTITLEEN", "SUBTITLE"]
+        subtitle_keys.extend(
+            key for key in sorted(values)
+            if key.startswith("SUBTITLE") and key not in subtitle_keys
+        )
+        for key in subtitle_keys:
+            candidate = first(key)
+            if not candidate:
+                continue
+            if candidate.startswith("--") or candidate.startswith("++"):
+                candidate = candidate[2:].strip()
+            elif candidate.startswith("/ "):
+                candidate = candidate[2:].strip()
+            if candidate:
+                artist = candidate
+                artist_source = key
+                break
+
     wave_reference = first("WAVE")
     bgmovie_reference = first("BGMOVIE")
     wave_path = _resolve_reference(tja_path, wave_reference)
@@ -484,7 +523,7 @@ def inspect_tja_for_catalog(
         relative_path=relative_path,
         song_folder=tja_path.parent,
         title=title,
-        artist=first("ARTIST"),
+        artist=artist,
         genre=genre,
         genre_values=genre_values,
         declared_genre=declared_genre,
@@ -507,6 +546,7 @@ def inspect_tja_for_catalog(
         video_status=video_status,
         course_names=tuple(course_names),
         encoding=encoding,
+        artist_source=artist_source,
     )
 
 

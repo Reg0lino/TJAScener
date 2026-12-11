@@ -51,11 +51,11 @@ class VideoLibraryError(RuntimeError):
     """Raised for invalid library configuration or database errors."""
 
 
-NON_ASSIGNABLE_ASSET_TYPES = {"Long-form source"}
+NON_ASSIGNABLE_ASSET_TYPES = {"Long-form source", "Segment"}
 
 
 def is_assignable_asset(asset: VideoAsset) -> bool:
-    """Hide only long-form originals; two-minute cuts are selectable with an end-before-song warning."""
+    """Long-form originals and two-minute source segments are not song backgrounds."""
     return asset.asset_type not in NON_ASSIGNABLE_ASSET_TYPES
 
 
@@ -235,6 +235,8 @@ class VideoLibraryIndex:
                 columns = {row["name"] for row in connection.execute("PRAGMA table_info(assets)")}
                 if "display_name" not in columns:
                     connection.execute("ALTER TABLE assets ADD COLUMN display_name TEXT NOT NULL DEFAULT ''")
+                if "asset_type_override" not in columns:
+                    connection.execute("ALTER TABLE assets ADD COLUMN asset_type_override TEXT NOT NULL DEFAULT ''")
         except sqlite3.Error as exc:
             raise VideoLibraryError(f"Could not initialize video library database: {exc}") from exc
 
@@ -287,6 +289,17 @@ class VideoLibraryIndex:
         with self._connection() as connection:
             connection.execute("UPDATE assets SET thumbnail_path=? WHERE relative_path=?", (str(thumbnail_path), relative_path))
 
+    def save_asset_type_override(self, relative_path: str, asset_type: str) -> None:
+        allowed = {"Clip / Loop", "Segment", "Long-form source", "Generated reel", "Music Video"}
+        if asset_type not in allowed:
+            raise VideoLibraryError(f"Unsupported asset category: {asset_type}")
+        with self._connection() as connection:
+            connection.execute("""
+                INSERT INTO assets (relative_path, size_bytes, mtime_ns, asset_type_override)
+                VALUES (?, 0, 0, ?)
+                ON CONFLICT(relative_path) DO UPDATE SET asset_type_override=excluded.asset_type_override
+            """, (relative_path, asset_type))
+
     def build_asset(self, path: Path) -> VideoAsset:
         relative_path = path.relative_to(self.root).as_posix()
         stat = path.stat()
@@ -297,7 +310,8 @@ class VideoLibraryIndex:
             row = self.get_cached(relative_path)
         if row is None:
             raise VideoLibraryError(f"Could not index video: {path}")
-        collection, asset_type = classify_asset(relative_path)
+        collection, inferred_asset_type = classify_asset(relative_path)
+        asset_type = (row["asset_type_override"] or inferred_asset_type) if "asset_type_override" in row.keys() else inferred_asset_type
         try:
             tags = tuple(json.loads(row["tags_json"] or "[]"))
         except (TypeError, json.JSONDecodeError):
