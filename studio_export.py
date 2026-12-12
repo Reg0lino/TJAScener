@@ -14,6 +14,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Event
 from typing import Callable, Iterable
 
 from scene_presets import SCENE_PRESETS
@@ -26,12 +27,16 @@ from video_reel import (
     generate_visualizer_reel,
     parse_duration,
     probe_media_duration,
-    trim_music_video_to_duration,
-    loop_video_to_duration,
+    parse_video_offset,
+    prepare_video_for_song,
+    VideoRenderCancelled,
 )
 
 
 ProgressCallback = Callable[[int, int, str], None]
+
+VISUALIZER_OUTPUT_SHARED = "One shared reel for all selected songs"
+VISUALIZER_OUTPUT_PER_SONG = "One separate reel per song"
 
 
 @dataclass
@@ -67,6 +72,13 @@ def _distribution_engine_mode(value: str) -> str:
         return mapping[value]
     except KeyError as exc:
         raise VideoAssignmentError(f"Unknown background distribution mode: {value}") from exc
+
+
+def _format_duration_seconds(seconds: float) -> str:
+    total = max(0, int(round(float(seconds))))
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    return f"{hours:02d}:{minutes:02d}:{secs:02d}" if hours else f"{minutes:02d}:{secs:02d}"
 
 
 def _duration_for_song(song: dict, plan: dict) -> float:
@@ -113,6 +125,7 @@ def prepare_background_export(
     songs_root: Path | str,
     video_root: Path | str,
     progress: ProgressCallback | None = None,
+    cancellation_event: Event | None = None,
 ) -> PreparedExport:
     """Prepare media outputs and TJA plans for one or more saved export groups.
 
@@ -151,6 +164,8 @@ def prepare_background_export(
     output_counter = 1
 
     for group_index, group in enumerate(groups, start=1):
+        if cancellation_event is not None and cancellation_event.is_set():
+            raise VideoRenderCancelled("Background generation cancelled. Completed media files were retained; no TJA files were changed.")
         if not isinstance(group, dict):
             errors.append(f"Export group {group_index}: invalid group data; skipped.")
             continue
@@ -188,7 +203,108 @@ def prepare_background_export(
                 continue
             source_paths = [video_library / Path(relative) for relative in valid_relatives]
             shuffle = str(plan.get("sequenceMode") or "Semi-randomized variety") == "Semi-randomized variety"
+            output_mode = str(plan.get("visualizerOutputMode") or VISUALIZER_OUTPUT_SHARED).strip()
+            if output_mode not in {VISUALIZER_OUTPUT_SHARED, VISUALIZER_OUTPUT_PER_SONG}:
+                errors.append(
+                    f"Unknown visualizer output mode '{output_mode}'. Choose a shared reel or one reel per song."
+                )
+                continue
+
+            if output_mode == VISUALIZER_OUTPUT_SHARED:
+                # Measure every selected song first, then render exactly one MP4
+                # long enough for the longest valid audio target. Every valid song
+                # references this same file; no per-song copies are made.
+                duration_rows: list[tuple[dict, float]] = []
+                for song in songs:
+                    try:
+                        duration_rows.append((song, _duration_for_song(song, plan)))
+                    except Exception as exc:
+                        errors.append(
+                            f"{song.get('title', 'Song')}: could not determine its target duration for the shared reel ({exc})."
+                        )
+                if len(duration_rows) != len(songs):
+                    errors.append(
+                        "The shared reel was not rendered because at least one selected song has no readable "
+                        "audio duration. Enable the fixed fallback length or correct the affected TJA WAVE reference."
+                    )
+                    continue
+                longest_song, target_duration = max(duration_rows, key=lambda item: item[1])
+                shared_titles = [str(song.get("title") or "Song") for song, _ in duration_rows]
+                shared_ids = [str(song.get("songId") or "") for song, _ in duration_rows]
+                longest_title = str(longest_song.get("title") or "Song")
+                if cancellation_event is not None and cancellation_event.is_set():
+                    raise VideoRenderCancelled("Background generation cancelled. Completed media files were retained; no TJA files were changed.")
+                if progress:
+                    progress(
+                        min(progress_index + 1, total_songs),
+                        total_songs,
+                        f"Generating one shared visualizer reel · target is longest song: {longest_title}",
+                    )
+                try:
+                    output = build_output_path(
+                        video_library / "Generated_Reels",
+                        f"Shared_Reel_{len(duration_rows)}_Songs",
+                        output_counter,
+                    )
+                    output_counter += 1
+                    result = generate_visualizer_reel(
+                        source_paths,
+                        output,
+                        target_duration,
+                        shuffle=shuffle,
+                        cancellation_event=cancellation_event,
+                    )
+                    generated_paths.append(result.output_path)
+                    manifest_payload = {
+                        "kind": "visualizer_reel",
+                        "visualizer_output_mode": output_mode,
+                        "shared_across_songs": True,
+                        "song_title": f"Shared reel for {len(duration_rows)} songs",
+                        "song_id": "",
+                        "song_titles": shared_titles,
+                        "song_ids": shared_ids,
+                        "target_song_title": longest_title,
+                        "target_song_id": str(longest_song.get("songId") or ""),
+                        "duration_source": "longest_selected_song_audio" if bool(plan.get("useAudioDuration", True)) else "fallback_duration",
+                        "target_duration_seconds": result.target_duration_seconds,
+                        "first_pass_duration_seconds": result.first_pass_duration_seconds,
+                        "repeat_count": result.repeat_count,
+                        "sequence_mode": plan.get("sequenceMode", "Semi-randomized variety"),
+                        "selected_sources": [str(path) for path in result.source_paths_used],
+                        "created_utc": datetime.now(timezone.utc).isoformat(),
+                    }
+                    try:
+                        _write_manifest(result.output_path, manifest_payload)
+                    except OSError as exc:
+                        warnings.append(f"{result.output_path.name}: reel created but its manifest could not be saved ({exc}).")
+                    details.append(
+                        f"Visualizer output: 1 shared MP4 for {len(duration_rows)} song(s), "
+                        f"{_format_duration_seconds(result.target_duration_seconds)} target from longest song '{longest_title}'."
+                    )
+                    target_video = result.output_path
+                    for song, _ in duration_rows:
+                        if cancellation_event is not None and cancellation_event.is_set():
+                            raise VideoRenderCancelled("Background generation cancelled. Completed media files were retained; no TJA files were changed.")
+                        progress_index += 1
+                        song_title = str(song.get("title") or "Song")
+                        if progress:
+                            progress(progress_index, total_songs, f"Assigning shared reel · {song_title}")
+                        assignments.append((song_title, "Shared visualizer reel", target_video.name))
+                        _append_song_tja_plans(
+                            song, song_root, target_video, "video", replace_existing,
+                            all_plans, seen_chart_paths, errors, warnings,
+                        )
+                except VideoRenderCancelled:
+                    raise
+                except Exception as exc:
+                    errors.append(f"Shared visualizer reel for {len(duration_rows)} songs was not prepared: {exc}")
+                continue
+
+            # Explicit per-song mode preserves the original behavior: one MP4
+            # is rendered for each selected song at that song's own duration.
             for song in songs:
+                if cancellation_event is not None and cancellation_event.is_set():
+                    raise VideoRenderCancelled("Background generation cancelled. Completed media files were retained; no TJA files were changed.")
                 progress_index += 1
                 song_title = str(song.get("title") or "Song")
                 if progress:
@@ -202,10 +318,13 @@ def prepare_background_export(
                         output,
                         target_duration,
                         shuffle=shuffle,
+                        cancellation_event=cancellation_event,
                     )
                     generated_paths.append(result.output_path)
                     manifest_payload = {
                         "kind": "visualizer_reel",
+                        "visualizer_output_mode": output_mode,
+                        "shared_across_songs": False,
                         "song_title": song_title,
                         "song_id": song.get("songId", ""),
                         "target_duration_seconds": result.target_duration_seconds,
@@ -225,8 +344,14 @@ def prepare_background_export(
                         song, song_root, target_video, "video", replace_existing,
                         all_plans, seen_chart_paths, errors, warnings,
                     )
+                except VideoRenderCancelled:
+                    raise
                 except Exception as exc:
                     errors.append(f"{song_title}: visualizer reel was not prepared: {exc}")
+            details.append(
+                f"Visualizer output: up to {len(songs)} separate MP4(s), one per song; "
+                "each uses its own song audio duration. Failed songs are listed in Errors / skipped items."
+            )
             continue
 
         if mode == "Scene preset":
@@ -247,6 +372,8 @@ def prepare_background_export(
                 len(songs), selected_scenes, _distribution_engine_mode(str(plan.get("distributionMode") or "Semi-randomized balanced distribution"))
             )
             for song, scene in zip(songs, assigned_scenes):
+                if cancellation_event is not None and cancellation_event.is_set():
+                    raise VideoRenderCancelled("Background generation cancelled. No TJA files were changed.")
                 progress_index += 1
                 if progress:
                     progress(progress_index, total_songs, f"Preparing scene assignment · {song.get('title', 'Song')}")
@@ -282,91 +409,111 @@ def prepare_background_export(
             len(songs), candidates,
             _distribution_engine_mode(str(plan.get("distributionMode") or "Semi-randomized balanced distribution")),
         )
-        trim_music_video = mode == "Full music video" and bool(plan.get("trimMusicVideo", False))
-
         for song, candidate in zip(songs, distribution):
+            if cancellation_event is not None and cancellation_event.is_set():
+                raise VideoRenderCancelled("Background generation cancelled. Completed media files were retained; no TJA files were changed.")
             progress_index += 1
             song_title = str(song.get("title") or "Song")
-            target_video = Path(candidate["path"])
+            source_video = Path(candidate["path"])
+            target_video = source_video
             if progress:
                 stage = "Preparing full music video" if mode == "Full music video" else "Preparing existing generated reel"
                 progress(progress_index, total_songs, f"{stage} · {song_title}")
             try:
+                # New plans store a common offset/trim/loop policy. Legacy saved
+                # plans remain readable through the older field-name fallbacks.
+                video_offset = parse_video_offset(
+                    plan.get("videoOffsetSeconds", plan.get("videoStartOffset", 0.0))
+                )
+                fade_in_from_black = bool(plan.get("fadeInFromBlack", False))
+                fade_in_duration_ms = int(plan.get("fadeInDurationMs", 350) or 350)
+                trim_long = bool(plan.get("trimToSongDuration", plan.get("trimLongVideos", plan.get("trimMusicVideo", False))))
+                default_loop_short = mode == "Existing generated reel"
+                loop_short = bool(plan.get("loopShortVideos", plan.get("loopShortReels", default_loop_short)))
+                needs_song_duration = trim_long or loop_short
                 song_duration: float | None = None
-                if mode == "Full music video" and trim_music_video:
-                    song_duration = _duration_for_song(song, plan)
-                    video_duration = probe_media_duration(target_video)
-                    if video_duration > song_duration + 0.1:
-                        output = build_output_path(video_library / "Generated_Reels", song_title + "_MusicVideo", output_counter)
-                        output_counter += 1
-                        trimmed = trim_music_video_to_duration(target_video, output, song_duration)
-                        generated_paths.append(trimmed.output_path)
-                        target_video = trimmed.output_path
-                        try:
-                            _write_manifest(trimmed.output_path, {
-                                "kind": "trimmed_music_video",
-                                "song_title": song_title,
-                                "song_id": song.get("songId", ""),
-                                "source_video": str(candidate["path"]),
-                                "target_duration_seconds": song_duration,
-                                "created_utc": datetime.now(timezone.utc).isoformat(),
-                            })
-                        except OSError as exc:
-                            warnings.append(f"{target_video.name}: trimmed video created but its manifest could not be saved ({exc}).")
-                    else:
-                        warnings.append(
-                            f"{song_title}: selected music video ({video_duration:.1f}s) is not longer than the song "
-                            f"({song_duration:.1f}s); the original will be assigned and may end early."
-                        )
-                elif mode == "Full music video":
-                    try:
-                        song_duration = _duration_for_song(song, plan) if bool(plan.get("useAudioDuration", True)) else None
-                    except Exception as exc:
-                        warnings.append(f"{song_title}: could not compare music-video length with song audio ({exc}).")
-                    video_duration = float(candidate["row"].get("durationSeconds") or 0)
-                    if song_duration and video_duration and video_duration < song_duration - 1.0:
-                        warnings.append(
-                            f"{song_title}: selected music video is {video_duration:.1f}s, shorter than the song ({song_duration:.1f}s); playback may end early."
-                        )
-                elif mode == "Existing generated reel":
-                    video_duration = float(candidate["row"].get("durationSeconds") or 0)
+                if needs_song_duration:
                     try:
                         song_duration = _duration_for_song(song, plan)
                     except Exception as exc:
-                        song_duration = None
-                        warnings.append(f"{song_title}: could not determine target song duration for reel extension ({exc}).")
-                    loop_short = bool(plan.get("loopShortReels", True))
-                    if song_duration and video_duration and video_duration < song_duration - 1.0:
-                        if loop_short:
-                            output = build_output_path(video_library / "Generated_Reels", song_title + "_ExtendedReel", output_counter)
-                            output_counter += 1
-                            extended = loop_video_to_duration(target_video, output, song_duration)
-                            generated_paths.append(extended.output_path)
-                            target_video = extended.output_path
-                            try:
-                                _write_manifest(extended.output_path, {
-                                    "kind": "extended_generated_reel",
-                                    "song_title": song_title,
-                                    "song_id": song.get("songId", ""),
-                                    "source_video": str(candidate["path"]),
-                                    "source_duration_seconds": video_duration,
-                                    "target_duration_seconds": song_duration,
-                                    "repeat_count": extended.repeat_count,
-                                    "created_utc": datetime.now(timezone.utc).isoformat(),
-                                })
-                            except OSError as exc:
-                                warnings.append(f"{target_video.name}: extended reel created but its manifest could not be saved ({exc}).")
-                        else:
-                            warnings.append(
-                                f"{song_title}: existing reel is {video_duration:.1f}s, shorter than the song ({song_duration:.1f}s); auto-extension is disabled."
-                            )
+                        warnings.append(
+                            f"{song_title}: song duration could not be read, so trim/loop decisions were skipped ({exc})."
+                        )
+
+                source_duration = float(candidate["row"].get("durationSeconds") or 0.0)
+                if source_duration <= 0:
+                    source_duration = probe_media_duration(source_video)
+                source_skip = max(0.0, video_offset)
+                preroll_duration = max(0.0, -video_offset)
+                if source_skip >= source_duration:
+                    raise VideoReelError(
+                        f"Video start position {source_skip:.3f}s is beyond the source duration ({source_duration:.3f}s)."
+                    )
+                remaining_duration = source_duration - source_skip + preroll_duration
+                effective_trim = bool(trim_long and song_duration is not None)
+                effective_loop = bool(loop_short and song_duration is not None)
+                should_trim = bool(effective_trim and remaining_duration > song_duration + 0.15)
+                should_loop = bool(effective_loop and remaining_duration < song_duration - 0.15)
+                needs_song_copy = abs(video_offset) > 0.0005 or should_trim or should_loop
+
+                if needs_song_copy:
+                    suffix = "_SongVideo"
+                    output = build_output_path(video_library / "Generated_Reels", song_title + suffix, output_counter)
+                    output_counter += 1
+                    prepared_video = prepare_video_for_song(
+                        source_video,
+                        output,
+                        song_duration,
+                        start_offset_seconds=video_offset,
+                        trim_to_song_duration=effective_trim,
+                        loop_if_short=effective_loop,
+                        fade_in_from_black=fade_in_from_black,
+                        fade_in_duration_ms=fade_in_duration_ms,
+                        cancellation_event=cancellation_event,
+                    )
+                    generated_paths.append(prepared_video.output_path)
+                    target_video = prepared_video.output_path
+                    try:
+                        _write_manifest(prepared_video.output_path, {
+                            "kind": "song_video_preparation",
+                            "song_title": song_title,
+                            "song_id": song.get("songId", ""),
+                            "source_video": str(source_video),
+                            "source_duration_seconds": source_duration,
+                            "start_offset_seconds": video_offset,
+                            "video_offset_seconds": video_offset,
+                            "source_frame_rate": prepared_video.source_frame_rate,
+                            "offset_frames": prepared_video.offset_frames,
+                            "preroll_duration_seconds": prepared_video.preroll_duration_seconds,
+                            "fade_in_from_black": fade_in_from_black,
+                            "fade_in_duration_ms": fade_in_duration_ms,
+                            "remaining_source_duration_seconds": remaining_duration,
+                            "target_duration_seconds": prepared_video.target_duration_seconds,
+                            "trim_to_song_duration": trim_long,
+                            "loop_if_short": loop_short,
+                            "repeat_count": prepared_video.repeat_count,
+                            "created_utc": datetime.now(timezone.utc).isoformat(),
+                        })
+                    except OSError as exc:
+                        warnings.append(f"{target_video.name}: prepared video created but its manifest could not be saved ({exc}).")
+
+                if song_duration and remaining_duration < song_duration - 1.0 and not effective_loop:
+                    warnings.append(
+                        f"{song_title}: only {remaining_duration:.1f}s of adjusted video time remain after the selected offset, "
+                        f"shorter than the song ({song_duration:.1f}s); playback may end early."
+                    )
                 assignments.append((song_title, mode, target_video.name))
                 _append_song_tja_plans(
                     song, song_root, target_video, "video", replace_existing,
                     all_plans, seen_chart_paths, errors, warnings,
                 )
+            except VideoRenderCancelled:
+                raise
             except Exception as exc:
                 errors.append(f"{song_title}: could not prepare the selected background: {exc}")
+
+    if cancellation_event is not None and cancellation_event.is_set():
+        raise VideoRenderCancelled("Background generation cancelled. Completed media files were retained; no TJA files were changed.")
 
     changed = [plan for plan in all_plans if plan.changed]
     preserved = len(all_plans) - len(changed)
@@ -375,8 +522,8 @@ def prepare_background_export(
         "BACKGROUND ASSIGNMENT REVIEW",
         "=" * 31,
         f"Song assignments prepared: {len(assignments)}",
-        f"TJA charts inspected: {len(all_plans)}",
-        f"TJA charts to modify: {len(changed)}",
+        f"TJA files inspected: {len(all_plans)}",
+        f"TJA files to modify: {len(changed)}",
         f"Already correct / preserved: {preserved}",
         f"New media files created: {len(generated_paths)}",
         f"Warnings: {len(warnings)}",
@@ -401,6 +548,8 @@ def prepare_background_export(
             summary_lines.append(f"{display_path}\n  {current_text}  ->  {target_header}:{item.target_value}")
         if len(changed) > 160:
             summary_lines.append(f"... and {len(changed) - 160} more TJA changes")
+    if details:
+        summary_lines.extend(["", "MEDIA OUTPUT", "------------", *details])
     if warnings:
         summary_lines.extend(["", "WARNINGS", "--------", *warnings[:80]])
         if len(warnings) > 80:
@@ -422,7 +571,7 @@ def prepare_background_export(
     summary: dict[str, object] = {
         "token": token,
         "songAssignments": len(assignments),
-        "chartCount": len(all_plans),
+        "tjaFileCount": len(all_plans),
         "changedCount": len(changed),
         "preservedCount": preserved,
         "generatedCount": len(generated_paths),
@@ -455,7 +604,7 @@ def _append_song_tja_plans(
     song_title = str(song.get("title") or "Song")
     charts = _song_chart_paths(song, songs_root)
     if not charts:
-        errors.append(f"{song_title}: no existing TJA charts were found under the configured Songs folder.")
+        errors.append(f"{song_title}: no existing TJA files were found under the configured Songs folder.")
         return
     for chart_path in charts:
         key = str(chart_path).casefold()
@@ -503,16 +652,16 @@ def apply_prepared_export(prepared: PreparedExport, progress: ProgressCallback |
     body = [
         "TJA BACKGROUND UPDATE COMPLETE",
         "=" * 32,
-        f"Updated charts: {len(updated)}",
+        f"Updated TJA files: {len(updated)}",
         f"Unchanged / preserved: {len(unchanged)}",
-        f"Failed charts: {len(errors)}",
+        f"Failed TJA files: {len(errors)}",
         "",
         "BACKUPS CREATED",
         "----------------",
     ]
     body.extend(f"{Path(item['path']).name}  ->  {Path(item['backup']).name}" for item in updated)
     if errors:
-        body.extend(["", "FAILED CHARTS", "-------------", *errors[:100]])
+        body.extend(["", "FAILED TJA FILES", "-------------", *errors[:100]])
     body.extend([
         "",
         "Only changed TJA files received backups. Video and audio sources were not modified.",

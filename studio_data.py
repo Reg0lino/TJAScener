@@ -180,6 +180,41 @@ def scan_song_rows(
         artist_counts = Counter(item.artist for item in records if item.artist)
         artist = artist_counts.most_common(1)[0][0] if artist_counts else ""
         artist_source = next((getattr(item, "artist_source", "") for item in records if item.artist), "")
+        title_variants = sorted({
+            value.strip()
+            for record in records
+            for value in (getattr(record, "title_variants", ()) or (record.title,))
+            if str(value).strip()
+        }, key=str.casefold)
+        artist_variants = sorted({
+            value.strip()
+            for record in records
+            for value in getattr(record, "artist_variants", ())
+            if str(value).strip()
+        }, key=str.casefold)
+        subtitle_variants = sorted({
+            value.strip()
+            for record in records
+            for value in getattr(record, "subtitle_variants", ())
+            if str(value).strip()
+        }, key=str.casefold)
+        # Keep header pairs from the same chart together. The favorite file stores
+        # title + subtitle; pairing by source chart prevents a false match created
+        # by crossing an English title from one chart with an artist from another.
+        title_artist_pairs = sorted({
+            (str(title).strip(), str(artist).strip())
+            for record in records
+            for title in (getattr(record, "title_variants", ()) or (record.title,))
+            for artist in (getattr(record, "artist_variants", ()) or ((record.artist,) if record.artist else ()))
+            if str(title).strip() and str(artist).strip()
+        }, key=lambda pair: (pair[0].casefold(), pair[1].casefold()))
+        title_subtitle_pairs = sorted({
+            (str(title).strip(), str(subtitle).strip())
+            for record in records
+            for title in (getattr(record, "title_variants", ()) or (record.title,))
+            for subtitle in getattr(record, "subtitle_variants", ())
+            if str(title).strip() and str(subtitle).strip()
+        }, key=lambda pair: (pair[0].casefold(), pair[1].casefold()))
 
         # Prefer a declared TJA genre; otherwise retain the user's approximate catalog
         # genre rather than presenting Taiko category as a verified music genre.
@@ -194,21 +229,15 @@ def scan_song_rows(
 
         collection = next((r.collection for r in records if r.collection), "")
         category = next((r.taiko_category for r in records if r.taiko_category), "")
-        course_names = sorted({course for r in records for course in r.course_names}, key=str.casefold)
-        chart_count = sum(max(1, record.course_count) for record in records)
-        difficulty = f"{chart_count} chart{'s' if chart_count != 1 else ''}"
-        if course_names:
-            difficulty += " · " + " / ".join(course_names[:4])
-            if len(course_names) > 4:
-                difficulty += f" +{len(course_names) - 4}"
-
-        statuses = [record.video_status for record in records]
-        if statuses and all(status == "assigned" for status in statuses):
-            bg_status = "Assigned"
-        elif any(status == "assigned" for status in statuses):
-            bg_status = "Mixed"
-        elif any(status == "missing" for status in statuses):
-            bg_status = "Missing"
+        # A song folder is one assignment target, regardless of how many
+        # difficulty sections or alternate TJA files it contains. At runtime,
+        # BGMOVIE takes precedence over SCENEPRESET when both headers exist.
+        has_video = any(bool(str(record.bgmovie_reference or "").strip()) for record in records)
+        has_scene = any(bool(str(record.scene_preset or "").strip()) for record in records)
+        if has_video:
+            bg_status = "Video"
+        elif has_scene:
+            bg_status = "Scene"
         else:
             bg_status = "Unassigned"
 
@@ -221,21 +250,26 @@ def scan_song_rows(
             "title": title,
             "artist": artist,
             "artistSource": artist_source,
+            "titleVariants": title_variants or [title],
+            "artistVariants": artist_variants,
+            "subtitleVariants": subtitle_variants,
+            "titleArtistPairs": [{"title": title_value, "artist": artist_value}
+                                 for title_value, artist_value in title_artist_pairs],
+            "titleSubtitlePairs": [{"title": title_value, "subtitle": subtitle_value}
+                                   for title_value, subtitle_value in title_subtitle_pairs],
             "genre": genre,
             "genreSource": genre_source,
             "collection": collection,
             "category": category,
-            "difficulty": difficulty,
-            "chartCount": chart_count,
             "backgroundStatus": bg_status,
             "audioPath": audio_path,
             "audioStatus": audio_status,
             "audioFormat": Path(audio_path).suffix.lstrip(".").upper() if audio_path else "",
             "folderPath": str(folder),
             "relativePath": relative_folder,
-            # The Studio groups all difficulties by song folder. Keep the exact
-            # chart paths in the row so one song-level background assignment can
-            # safely update every chart in that folder.
+            # The Studio groups all TJA files in a song folder. A single header update
+            # applies to every difficulty section in each file, and to all
+            # alternate TJA files (for example, separate Ura variants).
             "chartPaths": [str(record.tja_path.resolve()) for record in records],
             "scenePreset": next((r.scene_preset for r in records if r.scene_preset), ""),
             "videoReferences": [r.bgmovie_reference for r in records if r.bgmovie_reference],
@@ -302,6 +336,10 @@ def video_asset_to_row(asset: VideoAsset, thumbnail_path: Path | None = None) ->
         return None
     thumbnail = thumbnail_path or asset.thumbnail_path
     thumbnail_url = thumbnail.resolve().as_uri() if thumbnail and thumbnail.is_file() else ""
+    try:
+        modified_epoch = float(asset.path.stat().st_mtime)
+    except OSError:
+        modified_epoch = 0.0
     title = asset.display_name.strip() or asset.path.stem
     tags = list(asset.tags)
     return {
@@ -314,6 +352,7 @@ def video_asset_to_row(asset: VideoAsset, thumbnail_path: Path | None = None) ->
         "durationSeconds": float(asset.duration_seconds or 0),
         "size": format_size(asset.size_bytes),
         "sizeBytes": int(asset.size_bytes),
+        "lastModifiedEpoch": modified_epoch,
         "resolution": asset.resolution,
         "fps": asset.fps,
         "codec": asset.codec,

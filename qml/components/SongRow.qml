@@ -10,11 +10,6 @@ Item {
     property string genre: ""
     property string category: ""
     property string collection: ""
-    // Course metadata can arrive as a JS array, null, a JSON string, or a nested
-    // QQmlListModel (Qt converts list-valued ListModel roles into child models).
-    // Normalize once so delegates never call array methods on a Qt model object.
-    property var courseNames: []
-    readonly property var safeCourseNames: normalizeCourseNames(courseNames)
     property string audioPath: ""
     property string audioStatus: "No audio file found"
     property string backgroundStatus: "Unassigned"
@@ -36,91 +31,13 @@ Item {
 
     readonly property real s: scalePercent / 100.0
     readonly property bool compact: width < 390 * root.s
-    readonly property string statusLabel: backgroundStatus === "Assigned" ? "ASSIGNED"
-        : backgroundStatus === "Mixed" ? "MIXED"
-        : backgroundStatus === "Missing" ? "MISSING" : "NO BG"
-    readonly property color statusColor: backgroundStatus === "Assigned" ? "#4F8C37"
-        : backgroundStatus === "Mixed" ? "#40A7FF"
-        : backgroundStatus === "Missing" ? "#EF451A" : "#FCE92B"
+    readonly property string statusLabel: backgroundStatus === "Video" ? "VIDEO"
+        : backgroundStatus === "Scene" ? "SCENE" : "UNASSIGNED"
+    readonly property color statusColor: backgroundStatus === "Video" ? "#8CFF60"
+        : backgroundStatus === "Scene" ? root.accentSecondary : "#888888"
 
     implicitHeight: 88 * s
     width: parent ? parent.width : 360
-
-    function courseNameFromValue(value) {
-        if (value === null || value === undefined)
-            return ""
-        if (typeof value === "string" || typeof value === "number")
-            return String(value).trim()
-        if (typeof value === "object") {
-            const fields = ["modelData", "courseName", "course", "name", "title", "label", "text", "difficulty"]
-            for (let i = 0; i < fields.length; ++i) {
-                const candidate = value[fields[i]]
-                if (candidate !== null && candidate !== undefined && String(candidate).trim().length > 0)
-                    return String(candidate).trim()
-            }
-        }
-        return ""
-    }
-
-    function normalizeCourseNames(value) {
-        if (value === null || value === undefined)
-            return []
-
-        // JSON string support is useful for older cached records and for callers
-        // that explicitly serialize arrays to avoid nested QML ListModel roles.
-        if (typeof value === "string") {
-            const text = value.trim()
-            if (!text)
-                return []
-            try {
-                const parsed = JSON.parse(text)
-                if (Array.isArray(parsed))
-                    return parsed.map(courseNameFromValue).filter(function(item) { return item.length > 0 })
-            } catch (error) {
-                // Treat a plain string as one course label below.
-            }
-            return [text]
-        }
-
-        if (Array.isArray(value))
-            return value.map(courseNameFromValue).filter(function(item) { return item.length > 0 })
-
-        // Nested ListModel roles are exposed as QQmlListModel objects. They have
-        // count/get rather than Array.slice/map/join.
-        if (typeof value.count === "number" && typeof value.get === "function") {
-            const result = []
-            for (let i = 0; i < value.count; ++i) {
-                const item = courseNameFromValue(value.get(i))
-                if (item.length > 0)
-                    result.push(item)
-            }
-            return result
-        }
-
-        // Accommodate other list-like Qt values without assuming Array methods.
-        if (typeof value.length === "number") {
-            const result = []
-            for (let i = 0; i < value.length; ++i) {
-                const item = courseNameFromValue(value[i])
-                if (item.length > 0)
-                    result.push(item)
-            }
-            return result
-        }
-
-        const single = courseNameFromValue(value)
-        return single.length > 0 ? [single] : []
-    }
-
-    function courseColor(name) {
-        const value = String(name || "").toLowerCase()
-        if (value.indexOf("easy") >= 0) return "#40A7FF"
-        if (value.indexOf("normal") >= 0) return "#4F8C37"
-        if (value.indexOf("hard") >= 0) return "#FCE92B"
-        if (value.indexOf("ura") >= 0 || value.indexOf("edit") >= 0) return "#B77BFF"
-        if (value.indexOf("oni") >= 0) return "#EF451A"
-        return "#888888"
-    }
 
     Rectangle {
         anchors.fill: parent
@@ -280,49 +197,11 @@ Item {
         }
 
         ColumnLayout {
-            Layout.preferredWidth: root.compact ? 58 * root.s : 82 * root.s
-            Layout.minimumWidth: root.compact ? 58 * root.s : 82 * root.s
-            Layout.maximumWidth: root.compact ? 58 * root.s : 82 * root.s
+            Layout.preferredWidth: root.compact ? 76 * root.s : 92 * root.s
+            Layout.minimumWidth: root.compact ? 76 * root.s : 92 * root.s
+            Layout.maximumWidth: root.compact ? 76 * root.s : 92 * root.s
             Layout.alignment: Qt.AlignVCenter | Qt.AlignRight
             spacing: 5 * root.s
-            Item {
-                id: courseMarkerHitArea
-                Layout.alignment: Qt.AlignRight
-                implicitWidth: courseMarkers.implicitWidth
-                implicitHeight: courseMarkers.implicitHeight
-                Row {
-                    id: courseMarkers
-                    anchors.fill: parent
-                    spacing: (root.compact ? 2 : 3) * root.s
-                    readonly property int markerLimit: root.compact ? 4 : 5
-                    Repeater {
-                        model: root.safeCourseNames.slice(0, courseMarkers.markerLimit)
-                        delegate: Rectangle {
-                            required property string modelData
-                            width: (root.compact ? 7 : 9) * root.s
-                            height: 15 * root.s
-                            color: root.courseColor(modelData)
-                            border.width: 1
-                            border.color: Qt.darker(color, 1.5)
-                        }
-                    }
-                    Text {
-                        visible: root.safeCourseNames.length > courseMarkers.markerLimit
-                        text: "+" + (root.safeCourseNames.length - courseMarkers.markerLimit)
-                        color: root.accentSecondary
-                        font.pixelSize: 8 * root.s
-                        font.bold: true
-                        verticalAlignment: Text.AlignVCenter
-                    }
-                }
-                MouseArea {
-                    anchors.fill: parent
-                    acceptedButtons: Qt.NoButton
-                    hoverEnabled: true
-                    ToolTip.visible: containsMouse && root.safeCourseNames.length > 0
-                    ToolTip.text: root.safeCourseNames.length > 0 ? "DIFFICULTIES\n" + root.safeCourseNames.join("\n") : "No chart difficulties found"
-                }
-            }
             Text {
                 text: root.statusLabel
                 color: root.statusColor

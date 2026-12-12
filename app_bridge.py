@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from threading import Event
 
 from PySide6.QtCore import QObject, Property, QProcess, QSettings, QThreadPool, QRunnable, QStandardPaths, QTimer, Signal, Slot
 from PySide6.QtWidgets import QFileDialog
@@ -14,6 +15,8 @@ from studio_metadata import SongTagStore
 from song_index import SongIndexStore
 from favorites import FavoritesStore
 from studio_export import PreparedExport, prepare_background_export, apply_prepared_export
+from game_favorites import build_game_favorites_report, favorites_path_for_songs_root
+from song_folder_tree import SongFolderTreeModel
 from video_chopper import (
     VideoChopError, probe_video_source, preflight_video_chop, build_ffmpeg_command,
     clip_file_paths, remove_unfinished_clips, write_collection_manifest,
@@ -61,9 +64,12 @@ class StudioBridge(QObject):
     metadataSaved = Signal()
     recentTagsChanged = Signal()
     favoritesChanged = Signal()
+    gameFavoritesLoaded = Signal(str)
+    songFolderTreeUpdated = Signal()
     exportProgress = Signal(int, int, str)
     exportPrepared = Signal(str)
     exportPreparationFailed = Signal(str)
+    exportPreparationCancelled = Signal()
     exportApplyFinished = Signal(str)
     exportApplyFailed = Signal(str)
     videoChopProgressChanged = Signal()
@@ -83,10 +89,13 @@ class StudioBridge(QObject):
         self._favorites = FavoritesStore(app_data / "favorites.json")
         self._song_rows_cache: list[dict] = []
         self._video_rows_cache: list[dict] = []
+        self._song_folder_tree_model = SongFolderTreeModel(self)
+        self._game_favorites_report: dict = {}
         self._audio_duration_cache: dict[tuple[str, int, int], float] = {}
         self._song_scanning = False
         self._video_scanning = False
         self._export_running = False
+        self._export_cancel_event: Event | None = None
         self._pending_exports: dict[str, PreparedExport] = {}
         self._chop_process: QProcess | None = None
         self._chop_kill_timer = QTimer(self)
@@ -185,6 +194,14 @@ class StudioBridge(QObject):
     @Property(str, notify=brandIconChanged)
     def brandIconUrl(self) -> str:
         return self._brand_header_path.as_uri() if self._brand_header_path else ""
+
+    @Property(QObject, constant=True)
+    def songFolderTreeModel(self):
+        return self._song_folder_tree_model
+
+    @Property(str, notify=gameFavoritesLoaded)
+    def gameFavoritesJson(self) -> str:
+        return json.dumps(self._game_favorites_report, ensure_ascii=False, separators=(",", ":"))
 
     @Property(str, notify=recentTagsChanged)
     def recentTagsJson(self) -> str:
@@ -341,10 +358,10 @@ class StudioBridge(QObject):
             song_id = str(row.get("songId", ""))
             row["tags"] = ", ".join(tag_map.get(song_id, []))
             override = override_map.get(song_id)
+            row.setdefault("sourceTitle", str(row.get("title", "")))
+            row.setdefault("sourceArtist", str(row.get("artist", "")))
+            row.setdefault("sourceGenre", str(row.get("genre", "")))
             if override is not None:
-                row["sourceTitle"] = str(row.get("title", ""))
-                row["sourceArtist"] = str(row.get("artist", ""))
-                row["sourceGenre"] = str(row.get("genre", ""))
                 row["title"] = override.get("title", "")
                 row["artist"] = override.get("artist", "")
                 row["genre"] = override.get("genre", "")
@@ -362,6 +379,51 @@ class StudioBridge(QObject):
             ))
             merged.append(row)
         return merged
+
+    @Slot()
+    def refreshGameFavorites(self) -> None:
+        """Read YataiDON's favorites list relative to the configured Songs root.
+
+        The source file is never modified. The location is intentionally derived
+        from the user-selected Songs folder, not a machine-specific drive path.
+        """
+        if not self._songs_root or not Path(self._songs_root).is_dir():
+            report = {
+                "sourcePath": "14 Favorites/song_list.txt",
+                "relativePath": "14 Favorites/song_list.txt",
+                "fileExists": False,
+                "encoding": "",
+                "malformedCount": 0,
+                "malformedLines": [],
+                "error": "Choose a valid Songs folder in Settings first.",
+                "totalEntries": 0,
+                "matchedEntries": 0,
+                "matchedSongCount": 0,
+                "unmatchedCount": 0,
+                "ambiguousCount": 0,
+                "matchedSongIds": [],
+                "matched": [],
+                "unmatched": [],
+                "ambiguous": [],
+            }
+        else:
+            favorites_path = favorites_path_for_songs_root(self._songs_root)
+            report = build_game_favorites_report(favorites_path, self._song_rows_cache)
+            report["relativePath"] = "14 Favorites/song_list.txt"
+        self._game_favorites_report = report
+        self.gameFavoritesLoaded.emit(json.dumps(report, ensure_ascii=False, separators=(",", ":")))
+
+    @Slot(str)
+    def setSongFolderTreeRows(self, rows_json: str) -> None:
+        """Rebuild the virtualized folder tree from the currently filtered songs."""
+        try:
+            rows = json.loads(rows_json or "[]")
+            if not isinstance(rows, list):
+                raise ValueError("Song tree rows must be a JSON list.")
+            self._song_folder_tree_model.set_rows(rows)
+            self.songFolderTreeUpdated.emit()
+        except (TypeError, ValueError) as exc:
+            self._set_status(f"Could not update song folder tree: {exc}")
 
     @Slot(str, str, result=bool)
     def toggleFavorite(self, kind: str, identity: str) -> bool:
@@ -385,6 +447,7 @@ class StudioBridge(QObject):
                 return
             self._song_rows_cache = self._merge_song_local_metadata(cached)
             self.songsLoaded.emit(json.dumps(self._song_rows_cache, ensure_ascii=False, separators=(",", ":")))
+            self.refreshGameFavorites()
             self._set_status(f"Loaded {len(cached):,} cached song(s); checking for library changes in the background…")
         except Exception as exc:
             self._set_status(f"Could not load cached song index: {exc}")
@@ -424,8 +487,14 @@ class StudioBridge(QObject):
             self.scanFailed.emit(f"Video scan failed: {message}")
         elif kind == "export_prepare":
             self._export_running = False
-            self._set_status(f"Background assignment preparation failed: {message}")
-            self.exportPreparationFailed.emit(message)
+            cancel_event = self._export_cancel_event
+            self._export_cancel_event = None
+            if cancel_event is not None and cancel_event.is_set():
+                self._set_status("Background build cancelled · completed media files were retained · no TJA files were changed")
+                self.exportPreparationCancelled.emit()
+            else:
+                self._set_status(f"Background assignment preparation failed: {message}")
+                self.exportPreparationFailed.emit(message)
         elif kind == "export_apply":
             self._export_running = False
             self._set_status(f"TJA background update failed: {message}")
@@ -441,6 +510,7 @@ class StudioBridge(QObject):
             rows, stats = result
             self._song_rows_cache = self._merge_song_local_metadata([dict(row) for row in rows])
             self.songsLoaded.emit(json.dumps(self._song_rows_cache, ensure_ascii=False, separators=(",", ":")))
+            self.refreshGameFavorites()
             if stats.get("from_cache"):
                 message = f"Song index is current · {stats.get('total_songs', 0):,} songs reused from SQLite"
             else:
@@ -463,6 +533,7 @@ class StudioBridge(QObject):
             self._finish_video_chop_index([dict(row) for row in result])
         elif kind == "export_prepare":
             self._export_running = False
+            self._export_cancel_event = None
             prepared: PreparedExport = result
             self._pending_exports[prepared.token] = prepared
             payload = json.dumps(prepared.summary, ensure_ascii=False, separators=(",", ":"))
@@ -583,15 +654,32 @@ class StudioBridge(QObject):
         video_snapshot = [dict(row) for row in self._video_rows_cache]
         songs_root = self._songs_root
         video_root = self._video_root
+        cancel_event = Event()
+        self._export_cancel_event = cancel_event
         worker = ScanWorker(
             "export_prepare",
             lambda progress: prepare_background_export(
-                request, song_snapshot, video_snapshot, songs_root, video_root, progress
+                request,
+                song_snapshot,
+                video_snapshot,
+                songs_root,
+                video_root,
+                progress,
+                cancellation_event=cancel_event,
             ),
         )
         self._export_running = True
-        self._set_status("Building background media and preparing TJA review; no chart has been changed…")
+        self._set_status("Building background media · cancellation is available · no TJA has been changed…")
         self._start_worker(worker)
+
+    @Slot()
+    def cancelExportPreparation(self) -> None:
+        """Request cancellation of the active background render batch."""
+        event = self._export_cancel_event
+        if not self._export_running or event is None or event.is_set():
+            return
+        event.set()
+        self._set_status("Background build cancellation requested · stopping the active FFmpeg render…")
 
     @Slot(str)
     def applyPreparedExport(self, token: str) -> None:

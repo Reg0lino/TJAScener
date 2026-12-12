@@ -1,0 +1,4 @@
+TJAScener Studio
+Phase 4 Functional Foundation
+Build: 2026-12-12
+Song index schema: 3

@@ -35,7 +35,10 @@ ApplicationWindow {
     property string currentAssetTab: studio.loadString("ui/assetTab", "Visualizers")
     property string songSearchText: studio.loadString("filters/songSearch", "")
     property string genreFilter: studio.loadString("filters/genre", "All genres")
-    property string songStatusFilter: studio.loadString("filters/songStatus", "All status")
+    property string songStatusFilter: {
+        const saved = studio.loadString("filters/songStatus", "All status")
+        return ["All status", "Unassigned", "Scene", "Video"].indexOf(saved) >= 0 ? saved : "All status"
+    }
     property string songSort: studio.loadString("filters/songSort", "Song title")
     property var recentTags: []
     property string assetSearchText: studio.loadString("filters/assetSearch", "")
@@ -49,7 +52,12 @@ ApplicationWindow {
     property var selectedMusicVideoIds: []
     property var selectedSceneIds: []
     property var favoritesData: ({ songs: [], assets: [] })
+    // App Favorites and YataiDON Game Favorites are independent filters.
     property bool songsFavoritesOnly: studio.loadString("filters/songsFavoritesOnly", "false") === "true"
+    property bool gameFavoritesOnly: studio.loadString("filters/gameFavoritesOnly", "false") === "true"
+    property var gameFavoriteSongIds: []
+    property var gameFavoritesReport: ({ fileExists: false, error: "Favorites list has not been checked yet.", matchedSongIds: [] })
+    property string songBrowserMode: studio.loadString("ui/songBrowserMode", "List")
     property bool assetsFavoritesOnly: studio.loadString("filters/assetsFavoritesOnly", "false") === "true"
     property var pendingSongRows: []
     property int pendingSongOffset: 0
@@ -80,14 +88,21 @@ ApplicationWindow {
     property string songMetadataGenre: ""
     property string exportSourceMode: studio.loadString("export/sourceMode", "Visualizer reel")
     property string exportSequenceMode: studio.loadString("export/sequenceMode", "Semi-randomized variety")
+    property string exportVisualizerOutputMode: studio.loadString("export/visualizerOutputMode", "One shared reel for all selected songs")
     property string exportDistributionMode: studio.loadString("export/distributionMode", "Semi-randomized balanced distribution")
     property bool exportUseAudioDuration: studio.loadString("export/useAudioDuration", studio.loadString("export/useWaveDuration", "true")) === "true"
     property string exportFallbackDuration: studio.loadString("export/fallbackDuration", "03:30")
-    property bool exportTrimMusicVideo: studio.loadString("export/trimMusicVideo", "false") === "true"
+    property bool exportTrimToSongDuration: studio.loadString("export/trimToSongDuration", studio.loadString("export/trimMusicVideo", "true")) === "true"
+    property bool exportLoopShortVideos: studio.loadString("export/loopShortVideos", "true") === "true"
+    property bool exportFadeInFromBlack: studio.loadString("export/fadeInFromBlack", "false") === "true"
+    property int exportFadeDurationMs: Math.max(50, Math.min(5000, Number(studio.loadString("export/fadeDurationMs", "350")) || 350))
     property bool exportReplaceExisting: studio.loadString("export/replaceExisting", "false") === "true"
     property string preparedExportToken: ""
     property string exportReviewText: ""
     property int exportReviewChangedCount: 0
+    property var pendingExportPlan: ({})
+    property bool exportCancelRequested: false
+    property bool exportCanCancel: false
     property string exportProgressText: "Preparing background assignments…"
     property int exportProgressCurrent: 0
     property int exportProgressTotal: 0
@@ -239,9 +254,8 @@ ApplicationWindow {
             row._sortArtist = normalizeSongSearch(row.artist)
             row._sortGenre = normalizeSongSearch(row.genre)
             row._sortTags = normalizeSongSearch(row.tags)
-            row._sortVideoRank = row.backgroundStatus === "Assigned" ? 0
-                : row.backgroundStatus === "Mixed" ? 1
-                : row.backgroundStatus === "Unassigned" ? 2 : 3
+            row._sortVideoRank = row.backgroundStatus === "Video" ? 0
+                : row.backgroundStatus === "Scene" ? 1 : 2
             row._sortLastModified = Number(row.lastModifiedEpoch || 0)
             row._normalizedPrimary = [row._sortTitle, row._sortArtist]
             row._normalizedSecondary = [row._sortGenre, normalizeSongSearch(row.collection),
@@ -278,6 +292,7 @@ ApplicationWindow {
         for (let i = 0; i < sourceRows.length; ++i) {
             const song = sourceRows[i]
             if (songsFavoritesOnly && !isSongFavorite(song.songId)) continue
+            if (gameFavoritesOnly && gameFavoriteSongIds.indexOf(String(song.songId)) < 0) continue
             if (genreFilter !== "All genres" && song.genre !== genreFilter) continue
             if (songStatusFilter !== "All status" && song.backgroundStatus !== songStatusFilter) continue
             const score = useFuzzy ? fuzzySongScore(song, needle) : 0
@@ -297,18 +312,23 @@ ApplicationWindow {
             resultRows.push({
                 songId: song.songId, title: song.title, artist: song.artist,
                 artistSource: song.artistSource || "", genre: song.genre, collection: song.collection,
-                difficulty: song.difficulty, courseNames: song.courseNames || [],
                 audioPath: song.audioPath || "", audioStatus: song.audioStatus || "No audio file found",
                 audioFormat: song.audioFormat || "", tags: song.tags || "",
                 backgroundStatus: song.backgroundStatus,
-                folderPath: song.folderPath || "", category: song.category || "",
-                chartCount: song.chartCount || 0, genreSource: song.genreSource || "",
+                folderPath: song.folderPath || "", relativePath: song.relativePath || "",
+                sourceTitle: song.sourceTitle || song.title || "",
+                sourceArtist: song.sourceArtist || song.artist || "",
+                category: song.category || "",
+                genreSource: song.genreSource || "",
                 lastModifiedUtc: song.lastModifiedUtc || "",
                 lastModifiedEpoch: Number(song.lastModifiedEpoch || 0),
                 lastOperation: song.lastOperation || ""
             })
         }
         pendingSongRows = resultRows
+        // The tree is a real Qt item model; TreeView virtualizes its visible rows.
+        // Feed it the exact same filtered rows as List mode so all filters agree.
+        studio.setSongFolderTreeRows(JSON.stringify(resultRows))
         if (pendingSongRows.length === 0) {
             Qt.callLater(function() {
                 if (songBrowserPane) songBrowserPane.restoreScrollAnchor(pendingSongScrollAnchor)
@@ -354,6 +374,7 @@ ApplicationWindow {
                 style: asset.style, thumbnail: asset.thumbnail, sourcePath: asset.sourcePath,
                 sourceAssetType: asset.sourceAssetType || asset.assetType,
                 size: asset.size || "", sizeBytes: asset.sizeBytes || 0,
+                lastModifiedEpoch: Number(asset.lastModifiedEpoch || 0),
                 resolution: asset.resolution || "",
                 relativePath: asset.relativePath || asset.assetId,
                 sceneCode: asset.sceneCode || "", hidden: asset.hidden === true,
@@ -362,6 +383,7 @@ ApplicationWindow {
         }
         if (assetSort === "Name" || (assetsFavoritesOnly && assetSort === "Library Order"))
             rows.sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base" }))
+        else if (assetSort === "Last Modified") rows.sort((a, b) => (b.lastModifiedEpoch || 0) - (a.lastModifiedEpoch || 0) || a.title.localeCompare(b.title, undefined, { sensitivity: "base" }))
         else if (assetSort === "Duration") rows.sort((a, b) => a.durationSeconds - b.durationSeconds)
         else if (assetSort === "Size") rows.sort((a, b) => (a.sizeBytes || 0) - (b.sizeBytes || 0))
         else if (assetSort === "Tags") rows.sort((a, b) => a.tags.localeCompare(b.tags))
@@ -443,6 +465,37 @@ ApplicationWindow {
         refreshSongResults()
     }
 
+    function toggleGameFavoritesOnly() {
+        gameFavoritesOnly = !gameFavoritesOnly
+        studio.saveString("filters/gameFavoritesOnly", gameFavoritesOnly ? "true" : "false")
+        if (gameFavoritesOnly) {
+            // The bridge emits Game Favorites after rebuilding the match report;
+            // its signal handler refreshes the results with the new song IDs.
+            studio.refreshGameFavorites()
+        } else {
+            refreshSongResults()
+        }
+    }
+
+    function setSongBrowserMode(mode) {
+        if (mode !== "List" && mode !== "Folder Tree") return
+        songBrowserMode = mode
+        studio.saveString("ui/songBrowserMode", mode)
+    }
+
+    function refreshGameFavoritesFromBridge(reportJson) {
+        try {
+            const report = JSON.parse(reportJson || "{}")
+            gameFavoritesReport = report
+            gameFavoriteSongIds = Array.isArray(report.matchedSongIds)
+                ? report.matchedSongIds.map(function(id) { return String(id) }) : []
+        } catch (error) {
+            gameFavoritesReport = ({ fileExists: false, error: "Could not read Game Favorites report.", matchedSongIds: [] })
+            gameFavoriteSongIds = []
+        }
+        refreshSongResults()
+    }
+
     function toggleAssetsFavoritesOnly() {
         assetsFavoritesOnly = !assetsFavoritesOnly
         studio.saveString("filters/assetsFavoritesOnly", assetsFavoritesOnly ? "true" : "false")
@@ -507,18 +560,47 @@ ApplicationWindow {
         selectedReelIds = []
         selectedMusicVideoIds = []
         selectedSceneIds = []
+        studio.setStatus("Cleared all persistent background asset selections")
+    }
+
+    function selectedAssetEntries() {
+        const groups = [
+            { type: "Scene", ids: selectedSceneIds },
+            { type: "Visualizer", ids: selectedVisualizerIds },
+            { type: "Generated Reel", ids: selectedReelIds },
+            { type: "Music Video", ids: selectedMusicVideoIds }
+        ]
+        const entries = []
+        for (let groupIndex = 0; groupIndex < groups.length; ++groupIndex) {
+            const group = groups[groupIndex]
+            for (let i = 0; i < group.ids.length; ++i) {
+                const asset = findAsset(group.ids[i])
+                entries.push({
+                    assetId: group.ids[i],
+                    assetType: group.type,
+                    title: String(asset && asset.title ? asset.title : group.ids[i])
+                })
+            }
+        }
+        return entries
     }
 
     function selectedAssetNames() {
-        let names = []
-        const ids = selectedIdsForType(activeBackgroundMode)
-        for (let i = 0; i < ids.length; ++i) {
-            for (let j = 0; j < assetCatalog.count; ++j) {
-                const item = assetCatalog.get(j)
-                if (item.assetId === ids[i]) { names.push(item.title); break }
-            }
-        }
-        return names
+        return selectedAssetEntries().map(function(entry) { return entry.title })
+    }
+
+    function totalSelectedAssetCount() {
+        return selectedSceneIds.length + selectedVisualizerIds.length
+            + selectedReelIds.length + selectedMusicVideoIds.length
+    }
+
+    function removePersistentAssetSelection(assetId, assetType) {
+        const next = selectedIdsForType(assetType).slice(0)
+        const index = next.indexOf(assetId)
+        if (index < 0) return
+        next.splice(index, 1)
+        saveSelectedIdsForType(assetType, next)
+        studio.setStatus("Removed " + assetType + " from the persistent selection")
     }
 
     function findAsset(assetId) {
@@ -620,6 +702,39 @@ ApplicationWindow {
         return "Scene"
     }
 
+    function assetFrameRate(assetId) {
+        const asset = findAsset(assetId)
+        if (!asset) return 0
+        const raw = String(asset.fps || "").trim()
+        if (!raw) return 0
+        let rate = 0
+        if (raw.indexOf("/") >= 0) {
+            const parts = raw.split("/")
+            if (parts.length === 2) rate = Number(parts[0]) / Number(parts[1])
+        } else {
+            rate = Number(raw)
+        }
+        return Number.isFinite(rate) && rate >= 1 && rate <= 240 ? rate : 0
+    }
+
+    function frameStepForAssets(ids) {
+        let slowestRate = Infinity
+        for (let i = 0; i < ids.length; ++i) {
+            const rate = assetFrameRate(ids[i])
+            if (rate > 0) slowestRate = Math.min(slowestRate, rate)
+        }
+        const fps = Number.isFinite(slowestRate) ? slowestRate : 30.0
+        return { fps: fps, stepSeconds: 1.0 / fps, sourceCount: ids.length }
+    }
+
+    function frameStepsForExportModes() {
+        return {
+            "Visualizer reel": frameStepForAssets(selectedVisualizerIds),
+            "Existing generated reel": frameStepForAssets(selectedReelIds),
+            "Full music video": frameStepForAssets(selectedMusicVideoIds)
+        }
+    }
+
     function openExportDialog() {
         if (selectedSongIds.length === 0) {
             showNotice("Select songs first", "Choose one or more songs in the left pane before assigning backgrounds.")
@@ -650,59 +765,161 @@ ApplicationWindow {
         exportDialog.sceneCount = counts["Scene preset"]
         exportDialog.initialSourceMode = preferred
         exportDialog.initialSequenceMode = exportSequenceMode
+        exportDialog.initialVisualizerOutputMode = exportVisualizerOutputMode
         exportDialog.initialDistributionMode = exportDistributionMode
         exportDialog.initialUseAudioDuration = exportUseAudioDuration
         exportDialog.initialFallbackDuration = exportFallbackDuration
-        exportDialog.initialTrimMusicVideo = exportTrimMusicVideo
+        exportDialog.initialTrimToSongDuration = exportTrimToSongDuration
+        exportDialog.initialLoopShortVideos = exportLoopShortVideos
+        exportDialog.initialVideoOffsetSteps = frameStepsForExportModes()
+        exportDialog.initialFadeInFromBlack = exportFadeInFromBlack
+        exportDialog.initialFadeInDurationMs = exportFadeDurationMs
         exportDialog.initialReplaceExisting = exportReplaceExisting
         exportDialog.open()
     }
 
-    function acceptExportConfiguration(sourceMode, sequenceMode, distributionMode, useAudioDuration, fallbackDuration, trimMusicVideo, replaceExisting) {
+    function acceptExportConfiguration(sourceMode, sequenceMode, visualizerOutputMode, distributionMode, useAudioDuration, fallbackDuration, trimToSongDuration, loopShortVideos, videoOffsetSeconds, fadeInFromBlack, fadeInDurationMs, replaceExisting) {
         const ids = exportAssetIds(sourceMode).slice(0)
-        if (ids.length === 0) {
-            showNotice("Selection changed", "The selected source assets are no longer available. Choose them again and retry.")
-            return
+        if (selectedSongIds.length === 0) {
+            showNotice("Select songs first", "Choose one or more songs before reviewing the export batch.")
+            return false
         }
+        if (ids.length === 0) {
+            showNotice("No source assets selected", "Select at least one source asset before reviewing the export batch.")
+            return false
+        }
+
+        // Persist configuration preferences, but do not create or overwrite song
+        // assignment drafts until the user approves the checklist on the next step.
         exportSourceMode = sourceMode
         exportSequenceMode = sequenceMode
+        exportVisualizerOutputMode = visualizerOutputMode
         exportDistributionMode = distributionMode
         exportUseAudioDuration = useAudioDuration
         exportFallbackDuration = fallbackDuration
-        exportTrimMusicVideo = trimMusicVideo
+        exportTrimToSongDuration = trimToSongDuration
+        exportLoopShortVideos = loopShortVideos
+        exportFadeInFromBlack = fadeInFromBlack
+        exportFadeDurationMs = fadeInDurationMs
         exportReplaceExisting = replaceExisting
         studio.saveString("export/sourceMode", sourceMode)
         studio.saveString("export/sequenceMode", sequenceMode)
+        studio.saveString("export/visualizerOutputMode", visualizerOutputMode)
         studio.saveString("export/distributionMode", distributionMode)
         studio.saveString("export/useAudioDuration", useAudioDuration ? "true" : "false")
         studio.saveString("export/fallbackDuration", fallbackDuration)
-        studio.saveString("export/trimMusicVideo", trimMusicVideo ? "true" : "false")
+        studio.saveString("export/trimToSongDuration", trimToSongDuration ? "true" : "false")
+        studio.saveString("export/loopShortVideos", loopShortVideos ? "true" : "false")
+        studio.saveString("export/fadeInFromBlack", fadeInFromBlack ? "true" : "false")
+        studio.saveString("export/fadeDurationMs", String(fadeInDurationMs))
+        studio.saveString("export/trimMusicVideo", trimToSongDuration ? "true" : "false")
         studio.saveString("export/replaceExisting", replaceExisting ? "true" : "false")
 
-        activeBackgroundMode = exportAssetType(sourceMode)
-        studio.saveString("session/backgroundMode", activeBackgroundMode)
-        const nextDrafts = Object.assign({}, assignmentDrafts)
-        const plan = {
+        pendingExportPlan = {
             mode: sourceMode,
-            assetType: activeBackgroundMode,
+            assetType: exportAssetType(sourceMode),
             assetIds: ids,
             sequenceMode: sequenceMode,
+            visualizerOutputMode: visualizerOutputMode,
             distributionMode: distributionMode,
             useAudioDuration: useAudioDuration,
             fallbackDuration: fallbackDuration,
-            trimMusicVideo: trimMusicVideo,
+            videoOffsetSeconds: videoOffsetSeconds,
+            fadeInFromBlack: fadeInFromBlack,
+            fadeInDurationMs: fadeInDurationMs,
+            trimToSongDuration: trimToSongDuration,
+            loopShortVideos: loopShortVideos,
+            trimMusicVideo: trimToSongDuration,
+            loopShortReels: loopShortVideos,
             replaceExisting: replaceExisting,
-            // Existing generated reels that are shorter than the song are
-            // extended into a new copy by default; the selected reel is untouched.
-            loopShortReels: true,
             updatedAt: new Date().toISOString()
         }
-        for (let i = 0; i < selectedSongIds.length; ++i) nextDrafts[selectedSongIds[i]] = Object.assign({}, plan)
+
+        exportReviewSongRows.clear()
+        for (let i = 0; i < selectedSongIds.length; ++i) {
+            const songId = selectedSongIds[i]
+            const song = findSong(songId)
+            exportReviewSongRows.append({
+                songId: songId,
+                title: String(song && song.title ? song.title : songId),
+                artist: String(song && song.artist ? song.artist : "Artist unknown"),
+                folderPath: String(song && song.folderPath ? song.folderPath : ""),
+                include: true
+            })
+        }
+
+        exportReviewAssetRows.clear()
+        for (let j = 0; j < ids.length; ++j) {
+            const assetId = ids[j]
+            const asset = findAsset(assetId)
+            exportReviewAssetRows.append({
+                assetId: assetId,
+                title: String(asset && asset.title ? asset.title : assetId),
+                assetType: String(asset && asset.assetType ? asset.assetType : exportAssetType(sourceMode)),
+                collection: String(asset && asset.collection ? asset.collection : ""),
+                duration: String(asset && asset.duration ? asset.duration : ""),
+                include: true
+            })
+        }
+
+        studio.setStatus("Assignment settings staged · review the exact songs and source assets before rendering")
+        return true
+    }
+
+    function exportReviewCount(model) {
+        let total = 0
+        for (let i = 0; i < model.count; ++i) if (model.get(i).include) total++
+        return total
+    }
+
+    function setExportReviewAll(model, include) {
+        for (let i = 0; i < model.count; ++i) model.setProperty(i, "include", include)
+    }
+
+    function buildReviewedExport() {
+        const approvedSongIds = []
+        const approvedAssetIds = []
+        for (let i = 0; i < exportReviewSongRows.count; ++i) {
+            const row = exportReviewSongRows.get(i)
+            if (row.include) approvedSongIds.push(row.songId)
+        }
+        for (let j = 0; j < exportReviewAssetRows.count; ++j) {
+            const row = exportReviewAssetRows.get(j)
+            if (row.include) approvedAssetIds.push(row.assetId)
+        }
+
+        if (approvedSongIds.length === 0) {
+            showNotice("No songs included", "Check at least one song before building backgrounds.")
+            return
+        }
+        if (approvedAssetIds.length === 0) {
+            showNotice("No background sources included", "Check at least one source asset before building backgrounds.")
+            return
+        }
+        if (!pendingExportPlan || !pendingExportPlan.mode) {
+            showNotice("Export settings expired", "Reopen the assignment options and review the batch again.")
+            return
+        }
+
+        // The checklist becomes the new active working selection. Accidental
+        // selections are removed from the current session before any rendering.
+        selectedSongIds = approvedSongIds
+        saveSelectedIdsForType(pendingExportPlan.assetType, approvedAssetIds)
+        activeBackgroundMode = pendingExportPlan.assetType
+        studio.saveString("session/backgroundMode", activeBackgroundMode)
+
+        const approvedPlan = Object.assign({}, pendingExportPlan, { assetIds: approvedAssetIds })
+        const nextDrafts = Object.assign({}, assignmentDrafts)
+        for (let k = 0; k < approvedSongIds.length; ++k)
+            nextDrafts[approvedSongIds[k]] = Object.assign({}, approvedPlan)
         assignmentDrafts = nextDrafts
         studio.saveString("session/assignmentDrafts", JSON.stringify(assignmentDrafts))
-        // Last Modified is based on actions inside Studio, not Windows file dates.
-        studio.recordSongActivity(selectedSongIds, "Background assignment configured")
-        studio.setStatus("Configured background assignment for " + selectedSongIds.length + " song(s); building media and preparing the TJA review…")
+        studio.recordSongActivity(approvedSongIds, "Background assignment configured")
+
+        pendingExportPlan = ({})
+        exportSelectionReviewDialog.close()
+        studio.setStatus("Batch confirmed · building backgrounds for " + approvedSongIds.length + " song(s)")
+        Qt.callLater(function() { window.reviewApplyNotice() })
     }
 
     function reviewApplyNotice() {
@@ -740,19 +957,22 @@ ApplicationWindow {
             return
         }
 
-        exportProgressText = "Building the selected backgrounds and preparing a chart-by-chart TJA review…"
+        exportProgressText = "Building the selected backgrounds. You can cancel the active render or stop the remaining batch."
         exportProgressCurrent = 0
         exportProgressTotal = 0
         preparedExportToken = ""
+        exportCancelRequested = false
+        exportCanCancel = true
         exportProgressDialog.open()
         studio.prepareExport(JSON.stringify({ groups: groups }))
     }
 
     function applyReviewedExport() {
         if (!preparedExportToken) return
-        exportProgressText = "Applying reviewed TJA updates and creating protected backups…"
+        exportProgressText = "Writing the approved TJA assignments and creating protected backups…"
         exportProgressCurrent = 0
         exportProgressTotal = exportReviewChangedCount
+        exportCanCancel = false
         exportReviewDialog.close()
         exportProgressDialog.open()
         studio.applyPreparedExport(preparedExportToken)
@@ -775,6 +995,8 @@ ApplicationWindow {
     ListModel { id: songResultsModel; dynamicRoles: true }
     ListModel { id: assetCatalog; dynamicRoles: true }
     ListModel { id: assetResultsModel; dynamicRoles: true }
+    ListModel { id: exportReviewSongRows; dynamicRoles: true }
+    ListModel { id: exportReviewAssetRows; dynamicRoles: true }
 
     Timer {
         id: songAppendTimer
@@ -844,6 +1066,9 @@ ApplicationWindow {
 
     Connections {
         target: studio
+        function onGameFavoritesLoaded(reportJson) {
+            window.refreshGameFavoritesFromBridge(reportJson)
+        }
         function onSongsLoaded(rowsJson) {
             const rows = window.parseRowsPayload(rowsJson, "Song catalog")
             if (rows === null) return
@@ -905,6 +1130,7 @@ ApplicationWindow {
             window.exportProgressText = name
         }
         function onExportPrepared(summaryJson) {
+            exportCanCancel = false
             exportProgressDialog.close()
             try {
                 const summary = JSON.parse(summaryJson)
@@ -917,10 +1143,20 @@ ApplicationWindow {
             }
         }
         function onExportPreparationFailed(message) {
+            exportCanCancel = false
+            exportCancelRequested = false
             exportProgressDialog.close()
             window.showNotice("Background assignment could not be prepared", message)
         }
+        function onExportPreparationCancelled() {
+            exportCanCancel = false
+            exportCancelRequested = false
+            exportProgressDialog.close()
+            studio.scanVideos()
+            window.showNotice("Background build cancelled", "The active FFmpeg render was stopped and any incomplete output was removed. Completed background files were retained in Generated_Reels for reuse. No TJA files were changed.")
+        }
         function onExportApplyFinished(resultJson) {
+            exportCanCancel = false
             exportProgressDialog.close()
             window.preparedExportToken = ""
             try {
@@ -931,6 +1167,7 @@ ApplicationWindow {
             }
         }
         function onExportApplyFailed(message) {
+            exportCanCancel = false
             exportProgressDialog.close()
             window.showNotice("TJA update was not applied", message)
         }
@@ -969,12 +1206,14 @@ ApplicationWindow {
             studio.saveString("filters/collection", collectionFilter)
         }
         if (["Scene", "Visualizer", "Generated Reel", "Music Video"].indexOf(activeBackgroundMode) < 0) activeBackgroundMode = "Visualizer"
+        if (["List", "Folder Tree"].indexOf(songBrowserMode) < 0) songBrowserMode = "List"
         if (assetSort === "Recommended") {
             assetSort = "Library Order"
             studio.saveString("filters/assetSort", assetSort)
         }
         try { recentTags = JSON.parse(studio.recentTagsJson || "[]") } catch (error) { recentTags = [] }
         refreshFavoritesFromBridge()
+        studio.refreshGameFavorites()
         // Seed the complete scene gallery before asynchronous video scanning begins.
         // onAssetsLoaded() reattaches these same rows after refreshing video records.
         seedScenePlaceholders()
@@ -1155,79 +1394,7 @@ ApplicationWindow {
                             SplitView.fillWidth: true
                         }
                     }
-                    Rectangle {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: window.p(112)
-                        radius: 0
-                        color: "#050505"
-                        border.color: "#242424"
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.margins: window.p(15)
-                            spacing: window.p(16)
-                            ColumnLayout {
-                                Layout.preferredWidth: window.p(178)
-                                spacing: window.p(5)
-                                Text { text: "WORKING SET"; color: "#8B8B8B"; font.pixelSize: window.p(9); font.bold: true; font.letterSpacing: 1 }
-                                Text { text: window.selectedSongIds.length + " songs selected"; color: "#E8E8E8"; font.pixelSize: window.p(13); font.bold: true }
-                                Text { text: window.activeBackgroundMode + " · " + window.selectedIdsForType(window.activeBackgroundMode).length + " selected"; color: "#B0B0B0"; font.pixelSize: window.p(10) }
-                            }
-                            Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: "#242424" }
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: window.p(5)
-                                Text { text: "PERSISTENT SELECTION"; color: "#8B8B8B"; font.pixelSize: window.p(9); font.bold: true; font.letterSpacing: 1 }
-                                Flow {
-                                    Layout.fillWidth: true
-                                    spacing: window.p(6)
-                                    Repeater {
-                                        model: window.selectedAssetNames().slice(0, 5)
-                                        delegate: Rectangle {
-                                            radius: 0
-                                            color: "#101010"
-                                            border.color: "#333333"
-                                            height: window.p(25)
-                                            width: chipText.implicitWidth + window.p(18)
-                                            Text { id: chipText; anchors.centerIn: parent; text: modelData; color: "#C2C2C2"; font.pixelSize: window.p(9) }
-                                        }
-                                    }
-                                    Text {
-                                        visible: window.selectedAssetNames().length === 0
-                                        text: "Select a scene or video to begin building a background."
-                                        color: "#40A7FF"
-                                        font.pixelSize: window.p(10)
-                                    }
-                                    Text {
-                                        visible: window.selectedAssetNames().length > 5
-                                        text: "+" + (window.selectedAssetNames().length - 5) + " more"
-                                        color: "#A0A0A0"
-                                        font.pixelSize: window.p(9)
-                                    }
-                                }
-                            }
-                            ColumnLayout {
-                                Layout.alignment: Qt.AlignVCenter
-                                spacing: window.p(7)
-                                Text {
-                                    text: window.selectedSongIds.length + " SONG(S) SELECTED  /  " + (window.selectedVisualizerIds.length + window.selectedReelIds.length + window.selectedMusicVideoIds.length + window.selectedSceneIds.length) + " BACKGROUND ASSET(S) SELECTED"
-                                    color: "#A0A0A0"
-                                    font.pixelSize: window.p(9)
-                                    font.bold: true
-                                    visible: window.selectedSongIds.length > 0
-                                    Layout.fillWidth: true
-                                    elide: Text.ElideRight
-                                }
-                                Button {
-                                    text: "ASSIGN BG VIDEO / SCENE  →"
-                                    onClicked: window.openExportDialog()
-                                    enabled: window.selectedSongIds.length > 0
-                                    background: Rectangle { radius: 0; color: parent.enabled ? window.accentPrimary : "#262626"; border.color: parent.enabled ? window.accentPrimary : "#444444" }
-                                    contentItem: Text { text: parent.text; color: parent.enabled ? "#000000" : "#777777"; font.pixelSize: window.p(11); font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-                                    Layout.fillWidth: true
-                                }
-                            }
-                        }
-                    }
+
                 }
             }
 
@@ -1492,6 +1659,212 @@ ApplicationWindow {
         }
 
         Rectangle {
+            id: persistentSelectionBar
+            Layout.fillWidth: true
+            Layout.preferredHeight: window.p(94)
+            visible: window.activePage === "Studio"
+                || window.selectedSongIds.length > 0
+                || window.totalSelectedAssetCount() > 0
+            radius: 0
+            color: "#050505"
+            border.color: "#343434"
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: window.p(8)
+                spacing: window.p(10)
+
+                ColumnLayout {
+                    Layout.preferredWidth: window.p(174)
+                    spacing: window.p(2)
+                    Text {
+                        text: "WORKING SET"
+                        color: "#A0A0A0"
+                        font.pixelSize: window.p(10)
+                        font.bold: true
+                        font.letterSpacing: 1
+                    }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: window.p(4)
+                        Text {
+                            text: window.selectedSongIds.length + " songs selected"
+                            color: "#F0F0F0"
+                            font.pixelSize: window.p(15)
+                            font.bold: true
+                            Layout.fillWidth: true
+                        }
+                        Button {
+                            visible: window.selectedSongIds.length > 0
+                            text: "×"
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Clear selected songs"
+                            Layout.preferredWidth: window.p(25)
+                            Layout.preferredHeight: window.p(25)
+                            padding: 0
+                            onClicked: window.clearSongSelection()
+                            background: Rectangle {
+                                color: parent.hovered ? "#341511" : "#101010"
+                                border.color: "#7A3028"
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                color: "#EF725F"
+                                font.pixelSize: window.p(19)
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+                    }
+                    Text {
+                        text: window.totalSelectedAssetCount() + " background asset(s) selected"
+                        color: "#B8B8B8"
+                        font.pixelSize: window.p(12)
+                    }
+                }
+
+                Rectangle { Layout.preferredWidth: 1; Layout.fillHeight: true; color: "#343434" }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: window.p(3)
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: window.p(4)
+                        Text {
+                            text: "PERSISTENT SELECTION"
+                            color: "#A0A0A0"
+                            font.pixelSize: window.p(10)
+                            font.bold: true
+                            font.letterSpacing: 1
+                            Layout.fillWidth: true
+                        }
+                        Button {
+                            visible: window.totalSelectedAssetCount() > 0
+                            text: "×"
+                            ToolTip.visible: hovered
+                            ToolTip.text: "Clear all selected background assets"
+                            Layout.preferredWidth: window.p(23)
+                            Layout.preferredHeight: window.p(23)
+                            padding: 0
+                            onClicked: window.clearAllAssetSelections()
+                            background: Rectangle {
+                                color: parent.hovered ? "#341511" : "#101010"
+                                border.color: "#7A3028"
+                            }
+                            contentItem: Text {
+                                text: parent.text
+                                color: "#EF725F"
+                                font.pixelSize: window.p(18)
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                        }
+                    }
+                    Flow {
+                        Layout.fillWidth: true
+                        spacing: window.p(5)
+                        Repeater {
+                            model: window.selectedAssetEntries().slice(0, 5)
+                            delegate: Rectangle {
+                                required property var modelData
+                                id: persistentAssetChip
+                                radius: 0
+                                color: "#101010"
+                                border.color: "#414141"
+                                height: window.p(30)
+                                width: persistentChipRow.implicitWidth + window.p(8)
+                                RowLayout {
+                                    id: persistentChipRow
+                                    anchors.fill: parent
+                                    anchors.leftMargin: window.p(6)
+                                    anchors.rightMargin: window.p(3)
+                                    spacing: window.p(3)
+                                    Text {
+                                        text: modelData.assetType + " · " + modelData.title
+                                        color: "#E0E0E0"
+                                        font.pixelSize: window.p(11)
+                                        elide: Text.ElideRight
+                                        Layout.preferredWidth: Math.min(implicitWidth, window.p(175))
+                                        Layout.maximumWidth: window.p(175)
+                                    }
+                                    Button {
+                                        text: "×"
+                                        ToolTip.visible: hovered
+                                        ToolTip.text: "Remove " + modelData.title + " from selection"
+                                        Layout.preferredWidth: window.p(23)
+                                        Layout.preferredHeight: window.p(24)
+                                        padding: 0
+                                        onClicked: window.removePersistentAssetSelection(modelData.assetId, modelData.assetType)
+                                        background: Rectangle {
+                                            color: parent.hovered ? "#341511" : "transparent"
+                                            border.color: parent.hovered ? "#7A3028" : "transparent"
+                                        }
+                                        contentItem: Text {
+                                            text: parent.text
+                                            color: "#EF725F"
+                                            font.pixelSize: window.p(18)
+                                            horizontalAlignment: Text.AlignHCenter
+                                            verticalAlignment: Text.AlignVCenter
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            visible: window.totalSelectedAssetCount() === 0
+                            text: "Choose a scene or video to add it to the persistent selection."
+                            color: "#40A7FF"
+                            font.pixelSize: window.p(11)
+                        }
+                        Text {
+                            visible: window.selectedAssetEntries().length > 5
+                            text: "+" + (window.selectedAssetEntries().length - 5) + " more"
+                            color: "#A0A0A0"
+                            font.pixelSize: window.p(11)
+                        }
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.alignment: Qt.AlignVCenter
+                    Layout.preferredWidth: window.p(250)
+                    spacing: window.p(4)
+                    Text {
+                        text: window.selectedSongIds.length + " SONG(S) SELECTED  /  "
+                            + window.totalSelectedAssetCount() + " BACKGROUND ASSET(S) SELECTED"
+                        color: "#B8B8B8"
+                        font.pixelSize: window.p(10)
+                        font.bold: true
+                        visible: window.selectedSongIds.length > 0
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                    }
+                    Button {
+                        text: "ASSIGN BG VIDEO / SCENE  →"
+                        onClicked: window.openExportDialog()
+                        enabled: window.selectedSongIds.length > 0
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: window.p(38)
+                        padding: window.p(2)
+                        background: Rectangle {
+                            radius: 0
+                            color: parent.enabled ? window.accentPrimary : "#262626"
+                            border.color: parent.enabled ? window.accentPrimary : "#444444"
+                        }
+                        contentItem: Text {
+                            text: parent.text
+                            color: parent.enabled ? "#000000" : "#777777"
+                            font.pixelSize: window.p(13)
+                            font.bold: true
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
             Layout.fillWidth: true
             Layout.preferredHeight: window.p(29)
             radius: 0
@@ -1511,10 +1884,214 @@ ApplicationWindow {
         scalePercent: window.scalePercent
         accentPrimary: window.accentPrimary
         accentSecondary: window.accentSecondary
-        onConfigurationAccepted: function(sourceMode, sequenceMode, distributionMode, useAudioDuration, fallbackDuration, trimMusicVideo, replaceExisting) {
-            window.acceptExportConfiguration(sourceMode, sequenceMode, distributionMode, useAudioDuration, fallbackDuration, trimMusicVideo, replaceExisting)
+        onConfigurationAccepted: function(sourceMode, sequenceMode, visualizerOutputMode, distributionMode, useAudioDuration, fallbackDuration, trimToSongDuration, loopShortVideos, videoOffsetSeconds, fadeInFromBlack, fadeInDurationMs, replaceExisting) {
+            const readyForReview = window.acceptExportConfiguration(sourceMode, sequenceMode, visualizerOutputMode, distributionMode, useAudioDuration, fallbackDuration, trimToSongDuration, loopShortVideos, videoOffsetSeconds, fadeInFromBlack, fadeInDurationMs, replaceExisting)
             exportDialog.close()
-            Qt.callLater(function() { window.reviewApplyNotice() })
+            if (readyForReview) Qt.callLater(function() { exportSelectionReviewDialog.open() })
+        }
+    }
+
+    Dialog {
+        id: exportSelectionReviewDialog
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(window.p(860), window.width - window.p(48))
+        height: Math.min(window.p(760), window.height - window.p(48))
+        title: "Review Export Selections"
+        standardButtons: Dialog.NoButton
+        closePolicy: Popup.NoAutoClose
+        background: Rectangle { radius: 0; color: "#050505"; border.width: 2; border.color: window.accentPrimary }
+        contentItem: ColumnLayout {
+            spacing: window.p(10)
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: "EXPORT CHECKLIST"; color: window.accentPrimary; font.pixelSize: window.p(16); font.bold: true; font.letterSpacing: 0.8; Layout.fillWidth: true }
+                Text { text: "STEP 1 / 3"; color: window.accentSecondary; font.pixelSize: window.p(10); font.bold: true }
+            }
+            Text {
+                text: window.pendingExportPlan.mode === "Scene preset"
+                    ? "No video is rendered for a scene preset. Confirm the songs and scene selection before staging the TJA changes."
+                    : "Nothing is rendered yet. Uncheck anything that should not be included in this batch. The confirmed checklist becomes the active selection."
+                color: "#A0A0A0"; font.pixelSize: window.p(10); wrapMode: Text.WordWrap; Layout.fillWidth: true
+            }
+            Text {
+                visible: window.pendingExportPlan.mode === "Visualizer reel"
+                text: window.pendingExportPlan.visualizerOutputMode === "One separate reel per song"
+                    ? "EXPECTED MEDIA OUTPUT · " + window.exportReviewCount(exportReviewSongRows) + " MP4 file(s) — one unique reel per checked song. " + (window.pendingExportPlan.useAudioDuration ? "Each reel uses that song's audio duration." : "Each reel uses the fixed fallback length " + window.pendingExportPlan.fallbackDuration + ".")
+                    : "EXPECTED MEDIA OUTPUT · 1 MP4 file shared by " + window.exportReviewCount(exportReviewSongRows) + " checked song(s). " + (window.pendingExportPlan.useAudioDuration ? "The reel uses the longest selected song's audio duration." : "The reel uses the fixed fallback length " + window.pendingExportPlan.fallbackDuration + ".") + " No per-song duplicates will be rendered."
+                color: window.accentPrimary; font.pixelSize: window.p(10); font.bold: true; wrapMode: Text.WordWrap; Layout.fillWidth: true
+            }
+            ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                ScrollBar.vertical.policy: ScrollBar.AsNeeded
+                ColumnLayout {
+                    width: parent.width - window.p(18)
+                    spacing: window.p(12)
+                    Rectangle {
+                        Layout.fillWidth: true
+                        color: "#090909"
+                        border.color: "#303030"
+                        implicitHeight: songsReviewColumn.implicitHeight + window.p(24)
+                        ColumnLayout {
+                            id: songsReviewColumn
+                            anchors.left: parent.left; anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: window.p(12)
+                            spacing: window.p(7)
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Text { text: "SONGS · ALWAYS INCLUDED IN REVIEW"; color: window.accentSecondary; font.pixelSize: window.p(11); font.bold: true; Layout.fillWidth: true }
+                                Text { text: window.exportReviewCount(exportReviewSongRows) + " / " + exportReviewSongRows.count; color: "#E0E0E0"; font.pixelSize: window.p(10); font.bold: true }
+                                Button {
+                                    text: "ALL"
+                                    onClicked: { window.setExportReviewAll(exportReviewSongRows, true) }
+                                    background: Rectangle { color: "#080808"; border.color: "#444444" }
+                                    contentItem: Text {
+                                        text: parent.text
+                                        color: "#BBBBBB"
+                                        font.pixelSize: window.p(8)
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+                                Button {
+                                    text: "NONE"
+                                    onClicked: { window.setExportReviewAll(exportReviewSongRows, false) }
+                                    background: Rectangle { color: "#080808"; border.color: "#444444" }
+                                    contentItem: Text {
+                                        text: parent.text
+                                        color: "#BBBBBB"
+                                        font.pixelSize: window.p(8)
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+                            }
+                            Repeater {
+                                model: exportReviewSongRows
+                                delegate: RowLayout {
+                                    required property string songId
+                                    required property string title
+                                    required property string artist
+                                    required property bool include
+                                    Layout.fillWidth: true
+                                    spacing: window.p(6)
+                                    CheckBox {
+                                        checked: include
+                                        onToggled: exportReviewSongRows.setProperty(index, "include", checked)
+                                        indicator: Rectangle { implicitWidth: window.p(16); implicitHeight: window.p(16); radius: 0; color: parent.checked ? window.accentPrimary : "#050505"; border.color: parent.checked ? window.accentPrimary : "#666666"; Text { anchors.centerIn: parent; text: parent.parent.checked ? "✓" : ""; color: "#000000"; font.pixelSize: window.p(12); font.bold: true } }
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 1
+                                        Text { text: title; color: "#E8E8E8"; font.pixelSize: window.p(10); elide: Text.ElideRight; Layout.fillWidth: true }
+                                        Text { text: artist; color: "#777777"; font.pixelSize: window.p(8); elide: Text.ElideRight; Layout.fillWidth: true }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Rectangle {
+                        Layout.fillWidth: true
+                        color: "#090909"
+                        border.color: "#303030"
+                        implicitHeight: assetsReviewColumn.implicitHeight + window.p(24)
+                        ColumnLayout {
+                            id: assetsReviewColumn
+                            anchors.left: parent.left; anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: window.p(12)
+                            spacing: window.p(7)
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Text {
+                                    text: window.pendingExportPlan.mode === "Scene preset" ? "SCENE PRESET · QUICK TJA FLAG" : "SELECTED VIDEO ASSETS · " + String(window.pendingExportPlan.mode || "").toUpperCase()
+                                    color: window.pendingExportPlan.mode === "Scene preset" ? window.accentPrimary : window.accentSecondary
+                                    font.pixelSize: window.p(11); font.bold: true; Layout.fillWidth: true
+                                }
+                                Text { text: window.exportReviewCount(exportReviewAssetRows) + " / " + exportReviewAssetRows.count; color: "#E0E0E0"; font.pixelSize: window.p(10); font.bold: true }
+                                Button {
+                                    text: "ALL"
+                                    onClicked: { window.setExportReviewAll(exportReviewAssetRows, true) }
+                                    background: Rectangle { color: "#080808"; border.color: "#444444" }
+                                    contentItem: Text {
+                                        text: parent.text
+                                        color: "#BBBBBB"
+                                        font.pixelSize: window.p(8)
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+                                Button {
+                                    text: "NONE"
+                                    onClicked: { window.setExportReviewAll(exportReviewAssetRows, false) }
+                                    background: Rectangle { color: "#080808"; border.color: "#444444" }
+                                    contentItem: Text {
+                                        text: parent.text
+                                        color: "#BBBBBB"
+                                        font.pixelSize: window.p(8)
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                }
+                            }
+                            Repeater {
+                                model: exportReviewAssetRows
+                                delegate: RowLayout {
+                                    required property string assetId
+                                    required property string title
+                                    required property string assetType
+                                    required property string collection
+                                    required property string duration
+                                    required property bool include
+                                    Layout.fillWidth: true
+                                    spacing: window.p(6)
+                                    CheckBox {
+                                        checked: include
+                                        onToggled: exportReviewAssetRows.setProperty(index, "include", checked)
+                                        indicator: Rectangle { implicitWidth: window.p(16); implicitHeight: window.p(16); radius: 0; color: parent.checked ? window.accentPrimary : "#050505"; border.color: parent.checked ? window.accentPrimary : "#666666"; Text { anchors.centerIn: parent; text: parent.parent.checked ? "✓" : ""; color: "#000000"; font.pixelSize: window.p(12); font.bold: true } }
+                                    }
+                                    ColumnLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 1
+                                        Text { text: title; color: "#E8E8E8"; font.pixelSize: window.p(10); elide: Text.ElideRight; Layout.fillWidth: true }
+                                        Text { text: (collection || assetType) + (duration ? " · " + duration : ""); color: "#777777"; font.pixelSize: window.p(8); elide: Text.ElideRight; Layout.fillWidth: true }
+                                    }
+                                }
+                            }
+                            Text {
+                                visible: exportReviewAssetRows.count === 0
+                                text: "No source assets were selected. Return to the library and select at least one background."
+                                color: "#D98C48"; font.pixelSize: window.p(9); wrapMode: Text.WordWrap; Layout.fillWidth: true
+                            }
+                            Text {
+                                visible: window.pendingExportPlan.mode === "Scene preset"
+                                text: "Scene presets are applied as a lightweight TJA header; no video rendering is required."
+                                color: "#777777"; font.pixelSize: window.p(8); wrapMode: Text.WordWrap; Layout.fillWidth: true
+                            }
+                        }
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Text { text: window.pendingExportPlan.mode === "Scene preset" ? "STEP 2: PREPARE SCENE FLAG  →  STEP 3: REVIEW / WRITE TJA" : "STEP 2: BUILD BACKGROUNDS  →  STEP 3: REVIEW / WRITE TJA"; color: "#777777"; font.pixelSize: window.p(8); Layout.fillWidth: true }
+                Button {
+                    text: "CANCEL"
+                    onClicked: { pendingExportPlan = ({}); exportSelectionReviewDialog.close() }
+                    background: Rectangle { color: "#000000"; border.color: "#555555" }
+                    contentItem: Text { text: parent.text; color: "#CCCCCC"; font.pixelSize: window.p(10); font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                }
+                Button {
+                    text: window.pendingExportPlan.mode === "Scene preset" ? "PREPARE SCENE ASSIGNMENT  →" : "BUILD BACKGROUNDS  →"
+                    enabled: window.exportReviewCount(exportReviewSongRows) > 0 && window.exportReviewCount(exportReviewAssetRows) > 0
+                    onClicked: window.buildReviewedExport()
+                    background: Rectangle { color: parent.enabled ? window.accentPrimary : "#333333"; border.color: parent.enabled ? window.accentPrimary : "#444444" }
+                    contentItem: Text { text: parent.text; color: parent.enabled ? "#000000" : "#888888"; font.pixelSize: window.p(10); font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                }
+            }
         }
     }
 
@@ -1529,7 +2106,12 @@ ApplicationWindow {
         background: Rectangle { radius: 0; color: "#050505"; border.width: 2; border.color: window.accentPrimary }
         contentItem: ColumnLayout {
             spacing: window.p(12)
-            Text { text: "BUILDING BACKGROUNDS / PREPARING REVIEW"; color: window.accentPrimary; font.pixelSize: window.p(15); font.bold: true; Layout.fillWidth: true }
+            Text {
+                text: window.exportCanCancel
+                    ? (window.exportSourceMode === "Scene preset" ? "STEP 2 / 3 · PREPARING SCENE ASSIGNMENTS" : "STEP 2 / 3 · BUILDING BACKGROUNDS")
+                    : "STEP 3 / 3 · WRITING ASSIGNMENTS TO TJA"
+                color: window.accentPrimary; font.pixelSize: window.p(15); font.bold: true; Layout.fillWidth: true
+            }
             Text { text: window.exportProgressText; color: "#E0E0E0"; font.pixelSize: window.p(12); wrapMode: Text.WordWrap; Layout.fillWidth: true }
             ProgressBar {
                 Layout.fillWidth: true
@@ -1538,12 +2120,28 @@ ApplicationWindow {
                 value: window.exportProgressCurrent
                 indeterminate: window.exportProgressTotal <= 0
             }
-            Text {
-                text: window.exportProgressTotal > 0
-                    ? window.exportProgressCurrent + " / " + window.exportProgressTotal + " steps"
-                    : "Media generation and TJA review preparation are running. No TJA is changed until you approve Apply."
-                color: "#888888"
-                font.pixelSize: window.p(10)
+            RowLayout {
+                Layout.fillWidth: true
+                Text {
+                    text: window.exportProgressTotal > 0
+                        ? window.exportProgressCurrent + " / " + window.exportProgressTotal + " songs / jobs"
+                        : "No TJA is changed during background generation."
+                    color: "#888888"
+                    font.pixelSize: window.p(10)
+                    Layout.fillWidth: true
+                }
+                Button {
+                    visible: window.exportCanCancel
+                    enabled: !window.exportCancelRequested
+                    text: window.exportCancelRequested ? "CANCELLING…" : "CANCEL BUILD"
+                    onClicked: {
+                        window.exportCancelRequested = true
+                        window.exportProgressText = "Cancellation requested · stopping the active FFmpeg render and retaining completed outputs…"
+                        studio.cancelExportPreparation()
+                    }
+                    background: Rectangle { color: "#160806"; border.color: "#EF451A" }
+                    contentItem: Text { text: parent.text; color: "#EF7053"; font.pixelSize: window.p(10); font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                }
             }
         }
     }
@@ -1601,7 +2199,7 @@ ApplicationWindow {
                     contentItem: Text { text: parent.text; color: "#CCCCCC"; font.pixelSize: window.p(11); font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 }
                 Button {
-                    text: "APPLY " + window.exportReviewChangedCount + " TJA CHANGES"
+                    text: "WRITE " + window.exportReviewChangedCount + " TJA CHANGES"
                     enabled: window.exportReviewChangedCount > 0 && window.preparedExportToken.length > 0
                     onClicked: window.applyReviewedExport()
                     background: Rectangle { color: parent.enabled ? window.accentPrimary : "#333333"; border.color: parent.enabled ? window.accentPrimary : "#444444" }

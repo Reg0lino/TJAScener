@@ -21,7 +21,7 @@ Progress = Callable[[int, int, str], None]
 
 
 class SongIndexStore:
-    SCHEMA_VERSION = 2
+    SCHEMA_VERSION = 3
 
     def __init__(self, database_path: Path | str) -> None:
         self.database_path = Path(database_path).expanduser()
@@ -133,6 +133,18 @@ class SongIndexStore:
         activity_map = {str(row["song_id"]): row for row in activity}
         result = self._decode_rows(rows)
         for item in result:
+            # Upgrade prior cached catalog rows in memory. Older builds counted
+            # COURSE sections and classified only BGMOVIE, so their persisted
+            # status may be stale even when no TJA file changed. The actual TJA
+            # references were already cached and let us derive the new status
+            # without forcing a full scan or touching source files.
+            video_references = item.get("videoReferences") or []
+            has_video = any(str(value).strip() for value in video_references)
+            has_scene = bool(str(item.get("scenePreset") or "").strip())
+            item["backgroundStatus"] = "Video" if has_video else "Scene" if has_scene else "Unassigned"
+            item.pop("chartCount", None)
+            item.pop("difficulty", None)
+
             entry = activity_map.get(str(item.get("songId", "")))
             item["lastModifiedUtc"] = str(entry["last_modified_utc"]) if entry else ""
             item["lastModifiedEpoch"] = float(entry["last_modified_epoch"]) if entry else 0.0

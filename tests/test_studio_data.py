@@ -10,6 +10,7 @@ sys.path.insert(0, str(ROOT))
 
 from studio_data import scan_song_rows, video_asset_to_row, validated_video_relative_paths
 from tja_catalog import inspect_tja_for_catalog
+from game_favorites import match_favorites, parse_favorites_text
 from video_library import VideoAsset, VideoLibraryIndex
 
 
@@ -31,12 +32,41 @@ class StudioDataTests(unittest.TestCase):
             self.assertEqual(len(rows), 1)
             self.assertEqual(rows[0]["title"], "Example Song")
             self.assertEqual(rows[0]["artist"], "Example Artist")
-            self.assertEqual(rows[0]["chartCount"], 2)
+            # One song-folder row is the assignment target, even when the folder
+            # contains separate TJA files for different chart variants.
             self.assertEqual(len(rows[0]["chartPaths"]), 2)
             self.assertTrue(all(Path(path).suffix == ".tja" for path in rows[0]["chartPaths"]))
-            self.assertIn("Easy", rows[0]["difficulty"])
-            self.assertIn("Oni", rows[0]["difficulty"])
+            self.assertNotIn("chartCount", rows[0])
+            self.assertNotIn("difficulty", rows[0])
             self.assertEqual(rows[0]["backgroundStatus"], "Unassigned")
+
+    def test_game_favorites_match_all_actual_tja_title_and_subtitle_headers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            song = root / "Collection" / "Localized Favorites"
+            song.mkdir(parents=True)
+            (song / "oni.tja").write_text(
+                "TITLE:日本語タイトル\nTITLEEN:English Title\n"
+                "ARTISTEN:Source Artist\nSUBTITLE:--Japanese Credit\n"
+                "SUBTITLEEN:++English Credit\nCOURSE:Oni\n#START\n0,\n#END\n",
+                encoding="utf-8",
+            )
+            rows = scan_song_rows(root, root / "missing-rules.json")
+            self.assertIn("日本語タイトル", rows[0]["titleVariants"])
+            self.assertIn("English Title", rows[0]["titleVariants"])
+            self.assertIn("Source Artist", rows[0]["artistVariants"])
+            self.assertIn("--Japanese Credit", rows[0]["subtitleVariants"])
+            self.assertIn("++English Credit", rows[0]["subtitleVariants"])
+
+            favorites, malformed = parse_favorites_text(
+                f"{'a' * 96}|日本語タイトル|--Japanese Credit\n"
+                f"{'b' * 128}|English Title|++English Credit\n"
+            )
+            report = match_favorites(favorites, rows)
+            self.assertEqual(malformed, [])
+            self.assertEqual(report["matchedEntries"], 2)
+            self.assertEqual(report["matchedSongCount"], 1)
+            self.assertEqual(report["matchedSongIds"], [rows[0]["songId"]])
 
     def test_artist_reads_localized_artist_header_and_reports_source(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -79,22 +109,49 @@ class StudioDataTests(unittest.TestCase):
         self.assertEqual(row["assetType"], "Music Video")
         self.assertEqual(row["relativePath"], "Music_Videos/Anime/opening_01.mp4")
 
-    def test_song_status_detects_mixed_assignments(self):
+    def test_video_asset_row_exposes_filesystem_last_modified_timestamp(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "clip.mp4"
+            source.write_bytes(b"video bytes")
+            asset = VideoAsset(
+                path=source, relative_path="Pack/clip.mp4", collection="Pack",
+                asset_type="Clip / Loop", size_bytes=source.stat().st_size,
+                duration_seconds=10, width=384, height=216, fps="30", codec="h264",
+                tags=(), thumbnail_path=None,
+            )
+            row = video_asset_to_row(asset)
+            self.assertAlmostEqual(row["lastModifiedEpoch"], source.stat().st_mtime, places=3)
+
+    def test_song_status_reports_scene_when_only_scene_preset_is_assigned(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            song = root / "Collection" / "Song"
+            song = root / "Collection" / "Scene Song"
             song.mkdir(parents=True)
-            (song / "one.mp4").write_bytes(b"placeholder video file")
-            (song / "one.tja").write_text(
-                "TITLE:Status Song\nBGMOVIE:one.mp4\nCOURSE:Easy\n#START\n0,\n#END\n",
-                encoding="utf-8",
-            )
-            (song / "two.tja").write_text(
-                "TITLE:Status Song\nCOURSE:Oni\n#START\n0,\n#END\n",
+            (song / "main.tja").write_text(
+                "TITLE:Scene Song\nARTIST:Test Artist\nSCENEPRESET:TOHO\nCOURSE:Oni\n#START\n0,\n#END\n",
                 encoding="utf-8",
             )
             rows = scan_song_rows(root, root / "missing-rules.json")
-            self.assertEqual(rows[0]["backgroundStatus"], "Mixed")
+            self.assertEqual(rows[0]["backgroundStatus"], "Scene")
+
+    def test_video_takes_precedence_over_scene_across_all_tja_files_in_song_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            song = root / "Collection" / "Video Wins"
+            song.mkdir(parents=True)
+            (song / "video.mp4").write_bytes(b"placeholder video file")
+            (song / "standard.tja").write_text(
+                "TITLE:Video Wins\nARTIST:Test Artist\nBGMOVIE:video.mp4\nSCENEPRESET:TOHO\nCOURSE:Oni\n#START\n0,\n#END\n",
+                encoding="utf-8",
+            )
+            (song / "ura.tja").write_text(
+                "TITLE:Video Wins\nARTIST:Test Artist\nSCENEPRESET:MARIO\nCOURSE:Ura\n#START\n0,\n#END\n",
+                encoding="utf-8",
+            )
+            rows = scan_song_rows(root, root / "missing-rules.json")
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["backgroundStatus"], "Video")
+            self.assertEqual(len(rows[0]["chartPaths"]), 2)
 
     def test_metadata_paths_must_be_existing_files_inside_library(self):
         with tempfile.TemporaryDirectory() as tmp:

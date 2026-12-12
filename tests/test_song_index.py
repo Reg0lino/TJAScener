@@ -84,6 +84,58 @@ class SongIndexTests(unittest.TestCase):
             self.assertFalse(upgraded_stats["from_cache"])
             self.assertEqual(upgraded_rows[0]["artist"], "Test Artist")
 
+    def test_load_migrates_old_status_and_removes_difficulty_counts_without_rescanning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            songs = base / "Songs"
+            scene_chart = songs / "Pack" / "Scene Song" / "main.tja"
+            video_chart = songs / "Pack" / "Video Song" / "main.tja"
+            plain_chart = songs / "Pack" / "Plain Song" / "main.tja"
+            write_chart(scene_chart, title="Scene Song")
+            scene_chart.write_text(
+                scene_chart.read_text(encoding="utf-8").replace("WAVE:audio.ogg\n", "WAVE:audio.ogg\nSCENEPRESET:TOHO\n"),
+                encoding="utf-8",
+            )
+            write_chart(video_chart, title="Video Song")
+            video_chart.write_text(
+                video_chart.read_text(encoding="utf-8").replace("WAVE:audio.ogg\n", "WAVE:audio.ogg\nBGMOVIE:video.mp4\nSCENEPRESET:MARIO\n"),
+                encoding="utf-8",
+            )
+            write_chart(plain_chart, title="Plain Song")
+
+            index = SongIndexStore(base / "state" / "catalog.sqlite3")
+            rows, first_stats = index.sync(songs)
+            self.assertEqual(first_stats["parsed_tja"], 3)
+
+            # Simulate cached rows from the previous UI, which stored chart counts
+            # and stale Assigned/Unassigned status labels.
+            with index._connection() as db:
+                cached = db.execute(
+                    "SELECT relative_folder, data_json FROM song_index_rows WHERE root = ?",
+                    (str(songs.resolve()),),
+                ).fetchall()
+                import json
+                for record in cached:
+                    payload = json.loads(record["data_json"])
+                    payload["chartCount"] = 4
+                    payload["difficulty"] = "4 charts"
+                    payload["backgroundStatus"] = "Unassigned"
+                    db.execute(
+                        "UPDATE song_index_rows SET data_json = ? WHERE root = ? AND relative_folder = ?",
+                        (json.dumps(payload), str(songs.resolve()), record["relative_folder"]),
+                    )
+
+            loaded = index.load(songs)
+            by_title = {row["title"]: row for row in loaded}
+            self.assertEqual(by_title["Scene Song"]["backgroundStatus"], "Scene")
+            self.assertEqual(by_title["Video Song"]["backgroundStatus"], "Video")
+            self.assertEqual(by_title["Plain Song"]["backgroundStatus"], "Unassigned")
+            self.assertTrue(all("chartCount" not in row and "difficulty" not in row for row in loaded))
+
+            cached_rows, cached_stats = index.sync(songs)
+            self.assertTrue(cached_stats["from_cache"])
+            self.assertEqual(cached_stats["parsed_tja"], 0)
+
     def test_activity_is_app_owned_and_survives_index_reload(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "Songs"

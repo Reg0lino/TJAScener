@@ -142,7 +142,7 @@ Item {
                 id: sortFilter
                 Layout.preferredWidth: 125 * root.s
                 Layout.preferredHeight: 38 * root.s
-                model: ["Library Order", "Name", "Duration", "Size", "Tags"]
+                model: ["Library Order", "Name", "Last Modified", "Duration", "Size", "Tags"]
                 currentIndex: Math.max(0, find(app.assetSort))
                 font.pixelSize: 10 * root.s
                 palette.text: "#E0E0E0"
@@ -179,6 +179,8 @@ Item {
             cellHeight: 270 * root.s
             model: app.filteredAssets
             boundsBehavior: Flickable.StopAtBounds
+            flickDeceleration: 12000
+            maximumFlickVelocity: 24000
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
             delegate: AssetCard {
                 width: assetGrid.cellWidth - 12 * root.s
@@ -204,6 +206,23 @@ Item {
                 onOpenRequested: function(path) { studio.openLocalPath(path) }
                 onFavoriteToggled: function(id) { app.toggleAssetFavorite(id) }
                 onVisibilityToggleRequested: function(code, hidden) { app.toggleSceneHidden(code, hidden) }
+            }
+            MouseArea {
+                // Match SongBrowserPane: map raw wheel deltas directly to contentY.
+                // This preserves high-resolution free-spin encoder movement instead
+                // of relying on Flickable's conservative default wheel step.
+                anchors.fill: parent
+                z: 5
+                acceptedButtons: Qt.NoButton
+                hoverEnabled: false
+                onWheel: function(wheel) {
+                    const rawDelta = wheel.pixelDelta.y !== 0 ? wheel.pixelDelta.y : wheel.angleDelta.y
+                    if (rawDelta === 0) return
+                    const gain = wheel.pixelDelta.y !== 0 ? 1.0 : 0.5
+                    const maxContentY = Math.max(0, assetGrid.contentHeight - assetGrid.height)
+                    assetGrid.contentY = Math.max(0, Math.min(maxContentY, assetGrid.contentY - rawDelta * gain))
+                    wheel.accepted = true
+                }
             }
             Text {
                 anchors.centerIn: parent
@@ -247,32 +266,46 @@ Item {
 
         RowLayout {
             Layout.fillWidth: true
+            Layout.preferredHeight: 36 * root.s
+            spacing: 5 * root.s
             Text {
                 text: app.selectedIdsForType(app.currentAssetType()).length + " " + app.currentAssetType().toLowerCase() + " asset(s) selected"
-                color: "#B8B8B8"
-                font.pixelSize: 10 * root.s
+                color: "#E0E0E0"
+                font.pixelSize: 12.5 * root.s
+                font.bold: true
             }
             Item { Layout.fillWidth: true }
             Button {
                 text: "Edit metadata"
                 enabled: app.selectedIdsForType(app.currentAssetType()).length > 0 && app.currentAssetTab !== "Scenes"
                 onClicked: app.openAssetMetadataEditor()
+                padding: 2 * root.s
+                leftPadding: 8 * root.s
+                rightPadding: 8 * root.s
+                Layout.preferredHeight: 31 * root.s
                 background: Rectangle { radius: 0; color: "#000000"; border.width: 1; border.color: parent.enabled ? "#4F8C37" : "#303030" }
-                contentItem: Text { text: parent.text; color: parent.enabled ? "#4F8C37" : "#777777"; font.pixelSize: 10 * root.s; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                contentItem: Text { text: parent.text; color: parent.enabled ? "#4F8C37" : "#777777"; font.pixelSize: 11 * root.s; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
             }
             Button {
                 text: "Select visible"
                 onClicked: app.selectVisibleAssets()
+                padding: 2 * root.s
+                leftPadding: 8 * root.s
+                rightPadding: 8 * root.s
+                Layout.preferredHeight: 31 * root.s
                 background: Rectangle { radius: 0; color: parent.down ? "#080808" : "#000000"; border.width: 1; border.color: "#40A7FF" }
-                contentItem: Text { text: parent.text; color: "#40A7FF"; font.pixelSize: 10 * root.s; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                contentItem: Text { text: parent.text; color: "#40A7FF"; font.pixelSize: 11 * root.s; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
             }
             Button {
                 text: "Clear selection"
                 onClicked: app.clearCurrentAssetSelection()
+                padding: 2 * root.s
+                leftPadding: 8 * root.s
+                rightPadding: 8 * root.s
+                Layout.preferredHeight: 31 * root.s
                 background: Rectangle { radius: 0; color: "#000000"; border.width: 1; border.color: "#EF451A" }
-                contentItem: Text { text: parent.text; color: "#EF451A"; font.pixelSize: 10 * root.s; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                contentItem: Text { text: parent.text; color: "#EF451A"; font.pixelSize: 11 * root.s; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
             }
         }
     }
-
 }

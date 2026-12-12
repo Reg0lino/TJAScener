@@ -345,15 +345,14 @@ class SongRecord:
     bgmovie_reference: str
     bgmovie_path: Path | None
     video_status: str
-    course_names: tuple[str, ...]
     encoding: str
     error: str = ""
     artist_source: str = ""
-
-    @property
-    def course_count(self) -> int:
-        return len(self.course_names)
-
+    # Preserve every source header variant for integrations such as YataiDON's
+    # favorites list. These values always come from the TJA, not Studio overrides.
+    title_variants: tuple[str, ...] = ()
+    artist_variants: tuple[str, ...] = ()
+    subtitle_variants: tuple[str, ...] = ()
 
 def inspect_tja_for_catalog(
     path: Path | str,
@@ -397,13 +396,11 @@ def inspect_tja_for_catalog(
             bgmovie_reference="",
             bgmovie_path=None,
             video_status="unknown",
-            course_names=(),
             encoding="",
             error=str(exc),
         )
 
     values: dict[str, list[str]] = {}
-    course_names: list[str] = []
     in_header = True
 
     for raw_line in text.splitlines():
@@ -411,10 +408,10 @@ def inspect_tja_for_catalog(
         if not line:
             continue
 
-        course_match = COURSE_RE.match(line)
-        if course_match:
+        if COURSE_RE.match(line):
+            # The header parser stops at the first course section. Difficulty
+            # sections are intentionally not counted: Studio assigns per TJA file.
             in_header = False
-            course_names.append(course_match.group(1).strip())
             continue
 
         if not in_header:
@@ -435,13 +432,35 @@ def inspect_tja_for_catalog(
                     return entry.strip()
         return ""
 
+    title_keys = ["TITLEEN", "TITLE"]
+    title_keys.extend(key for key in sorted(values) if key.startswith("TITLE") and key not in title_keys)
+    title_variants = tuple(dict.fromkeys(
+        value.strip()
+        for key in title_keys
+        for value in values.get(key, [])
+        if value.strip()
+    ))
     title = first("TITLEEN", "TITLE")
     if not title:
-        for key in sorted(values):
-            if key.startswith("TITLE") and values[key] and values[key][0].strip():
-                title = values[key][0].strip()
-                break
+        title = next(iter(title_variants), "")
     title = title or tja_path.stem
+
+    artist_keys = ["ARTIST", "ARTISTEN", "ARTISTJA"]
+    artist_keys.extend(key for key in sorted(values) if key.startswith("ARTIST") and key not in artist_keys)
+    artist_variants = tuple(dict.fromkeys(
+        value.strip()
+        for key in artist_keys
+        for value in values.get(key, [])
+        if value.strip()
+    ))
+    subtitle_keys = ["SUBTITLEEN", "SUBTITLE"]
+    subtitle_keys.extend(key for key in sorted(values) if key.startswith("SUBTITLE") and key not in subtitle_keys)
+    subtitle_variants = tuple(dict.fromkeys(
+        value.strip()
+        for key in subtitle_keys
+        for value in values.get(key, [])
+        if value.strip()
+    ))
 
     genre_values = tuple(dict.fromkeys(v.strip() for v in values.get("GENRE", []) if v.strip()))
     declared_genre = genre_values[0] if genre_values else ""
@@ -544,9 +563,11 @@ def inspect_tja_for_catalog(
         bgmovie_reference=bgmovie_reference,
         bgmovie_path=bgmovie_path,
         video_status=video_status,
-        course_names=tuple(course_names),
         encoding=encoding,
         artist_source=artist_source,
+        title_variants=title_variants,
+        artist_variants=artist_variants,
+        subtitle_variants=subtitle_variants,
     )
 
 
