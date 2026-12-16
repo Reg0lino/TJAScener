@@ -56,6 +56,11 @@ ApplicationWindow {
     property bool songsFavoritesOnly: studio.loadString("filters/songsFavoritesOnly", "false") === "true"
     property bool gameFavoritesOnly: studio.loadString("filters/gameFavoritesOnly", "false") === "true"
     property var gameFavoriteSongIds: []
+    property string activePlaylistName: ""
+    property string activePlaylistFolder: ""
+    property var activePlaylistSongIds: []
+    property var activePlaylistReport: ({})
+    property string songSortBeforePlaylist: "Song title"
     property var gameFavoritesReport: ({ fileExists: false, error: "Favorites list has not been checked yet.", matchedSongIds: [] })
     property string songBrowserMode: studio.loadString("ui/songBrowserMode", "List")
     property bool assetsFavoritesOnly: studio.loadString("filters/assetsFavoritesOnly", "false") === "true"
@@ -266,6 +271,17 @@ ApplicationWindow {
     }
 
     function rowsForCurrentSort() {
+        if (songSort === "Playlist order" && activePlaylistName.length > 0) {
+            const rowById = Object.create(null)
+            for (let i = 0; i < songCatalogRows.length; ++i)
+                rowById[String(songCatalogRows[i].songId)] = songCatalogRows[i]
+            const ordered = []
+            for (let i = 0; i < activePlaylistSongIds.length; ++i) {
+                const row = rowById[String(activePlaylistSongIds[i])]
+                if (row) ordered.push(row)
+            }
+            return ordered
+        }
         if (songSortedRowsCache[songSort]) return songSortedRowsCache[songSort]
         // Song title is the catalog's incoming order. Other arrangements are
         // sorted once and cached until the next catalogue/tag refresh.
@@ -291,6 +307,7 @@ ApplicationWindow {
         const candidates = []
         for (let i = 0; i < sourceRows.length; ++i) {
             const song = sourceRows[i]
+            if (activePlaylistName.length > 0 && activePlaylistSongIds.indexOf(String(song.songId)) < 0) continue
             if (songsFavoritesOnly && !isSongFavorite(song.songId)) continue
             if (gameFavoritesOnly && gameFavoriteSongIds.indexOf(String(song.songId)) < 0) continue
             if (genreFilter !== "All genres" && song.genre !== genreFilter) continue
@@ -475,6 +492,55 @@ ApplicationWindow {
         } else {
             refreshSongResults()
         }
+    }
+
+    function openSongPlaylist() {
+        const payload = studio.choosePlaylistDirectory()
+        if (!payload) return
+
+        let report = null
+        try {
+            report = JSON.parse(payload)
+        } catch (error) {
+            showNotice("Playlist could not be opened", "The playlist match report could not be read.")
+            return
+        }
+        if (!report || report.ok !== true) {
+            showNotice("Playlist could not be opened", report && report.error ? report.error : "The selected folder is not a valid playlist.")
+            return
+        }
+
+        if (!activePlaylistName || songSort !== "Playlist order")
+            songSortBeforePlaylist = songSort
+
+        activePlaylistName = String(report.playlistName || "Playlist")
+        activePlaylistFolder = String(report.folderPath || "")
+        activePlaylistSongIds = Array.isArray(report.matchedSongIds)
+            ? report.matchedSongIds.map(function(id) { return String(id) }) : []
+        activePlaylistReport = report
+        songSort = "Playlist order"
+
+        // A newly opened playlist starts at its first entry. Search remains a
+        // secondary filter within the active playlist after this point.
+        songBrowserPane.clearSearch()
+        refreshSongResults()
+        studio.setStatus("Playlist loaded · " + activePlaylistSongIds.length.toLocaleString()
+            + " matched song(s) · " + Number(report.unmatchedCount || 0) + " unmatched · "
+            + Number(report.ambiguousCount || 0) + " ambiguous")
+    }
+
+    function clearSongPlaylist() {
+        if (!activePlaylistName) return
+        activePlaylistName = ""
+        activePlaylistFolder = ""
+        activePlaylistSongIds = []
+        activePlaylistReport = ({})
+        if (songSort === "Playlist order") {
+            songSort = songSortBeforePlaylist || "Song title"
+            studio.saveString("filters/songSort", songSort)
+        }
+        refreshSongResults()
+        studio.setStatus("Playlist filter cleared · showing the full song catalog")
     }
 
     function setSongBrowserMode(mode) {

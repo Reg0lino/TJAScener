@@ -16,6 +16,7 @@ from song_index import SongIndexStore
 from favorites import FavoritesStore
 from studio_export import PreparedExport, prepare_background_export, apply_prepared_export
 from game_favorites import build_game_favorites_report, favorites_path_for_songs_root
+from playlist_import import build_playlist_report
 from song_folder_tree import SongFolderTreeModel
 from video_chopper import (
     VideoChopError, probe_video_source, preflight_video_chop, build_ffmpeg_command,
@@ -346,6 +347,46 @@ class StudioBridge(QObject):
         self.pathsChanged.emit()
         self._set_status(("Songs" if kind == "songs" else "VideoLibrary") + " folder set to " + path)
         return path
+
+    @Slot(result=str)
+    def choosePlaylistDirectory(self) -> str:
+        """Choose a playlist folder and return its read-only match report as JSON."""
+        saved_folder = Path(str(self._settings.value("playlists/lastFolder", "") or "")).expanduser()
+        initial_folder = saved_folder if saved_folder.is_dir() else self.project_root
+        if not initial_folder.is_dir():
+            initial_folder = Path.home()
+        selected = QFileDialog.getExistingDirectory(
+            None,
+            "Open TJAPlaylister Playlist Folder",
+            str(initial_folder),
+        )
+        if not selected:
+            return ""
+
+        folder = Path(selected).expanduser().resolve()
+        playlist_file = folder / "song_list.txt"
+        report = build_playlist_report(playlist_file, self._song_rows_cache)
+        report["playlistName"] = folder.name
+        report["folderPath"] = str(folder)
+        report["ok"] = bool(report.get("fileExists") and not report.get("error"))
+
+        if self._song_scanning:
+            report["ok"] = False
+            report["error"] = "The Songs catalog is still scanning. Wait for the scan to finish, then open the playlist again."
+        elif not self._song_rows_cache:
+            report["ok"] = False
+            report["error"] = "The song catalog is not loaded yet. Wait for the Songs scan to finish, then open the playlist again."
+
+        self._settings.setValue("playlists/lastFolder", str(folder))
+        self._settings.sync()
+        if report["ok"]:
+            self._set_status(
+                f"Playlist loaded · {report.get('matchedSongCount', 0):,} songs matched "
+                f"from {report.get('totalEntries', 0):,} entries"
+            )
+        else:
+            self._set_status(f"Playlist could not be opened: {report.get('error') or 'Unknown error'}")
+        return json.dumps(report, ensure_ascii=False, separators=(",", ":"))
 
     def _merge_song_local_metadata(self, rows: list[dict]) -> list[dict]:
         song_ids = [str(row.get("songId", "")) for row in rows]

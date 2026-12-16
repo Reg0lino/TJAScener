@@ -14,6 +14,13 @@ Item {
     readonly property real s: scalePercent / 100.0
     readonly property var activeSongDetails: app && app.activeSongId ? app.findSong(app.activeSongId) : null
 
+    function clearSearch() {
+        searchField.clear()
+        songSearchTimer.stop()
+        app.songSearchText = ""
+        studio.saveString("filters/songSearch", "")
+    }
+
     function captureScrollAnchor() {
         if (songList.count <= 0) return null
         let index = songList.indexAt(4, songList.contentY + 5)
@@ -180,6 +187,45 @@ Item {
             ToolTip.text: "Click for match details. Source is read-only: Songs/14 Favorites/song_list.txt."
         }
 
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6 * root.s
+            Button {
+                text: "OPEN PLAYLIST"
+                Layout.preferredWidth: 112 * root.s
+                Layout.preferredHeight: 31 * root.s
+                onClicked: app.openSongPlaylist()
+                background: Rectangle { radius: 0; color: parent.hovered ? "#191600" : "#000000"; border.width: 1; border.color: root.accentPrimary }
+                contentItem: Text { text: parent.text; color: root.accentPrimary; font.pixelSize: 8.5 * root.s; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                ToolTip.visible: hovered
+                ToolTip.text: "Open a folder containing TJAPlaylister's song_list.txt"
+            }
+            Text {
+                Layout.fillWidth: true
+                text: app.activePlaylistName.length > 0
+                    ? app.activePlaylistName + " · " + Number(app.activePlaylistReport.matchedSongCount || 0).toLocaleString()
+                        + " songs / " + Number(app.activePlaylistReport.totalEntries || 0).toLocaleString() + " entries"
+                        + (Number(app.activePlaylistReport.unmatchedCount || 0) > 0
+                            ? " · " + Number(app.activePlaylistReport.unmatchedCount || 0) + " unmatched" : "")
+                    : "No playlist loaded"
+                color: app.activePlaylistName.length > 0 ? "#E0E0E0" : "#777777"
+                font.pixelSize: 9 * root.s
+                elide: Text.ElideRight
+                verticalAlignment: Text.AlignVCenter
+            }
+            Button {
+                visible: app.activePlaylistName.length > 0
+                text: "CLEAR PLAYLIST"
+                Layout.preferredWidth: 88 * root.s
+                Layout.preferredHeight: 31 * root.s
+                onClicked: app.clearSongPlaylist()
+                background: Rectangle { radius: 0; color: parent.hovered ? "#24100A" : "#000000"; border.width: 1; border.color: "#A9432B" }
+                contentItem: Text { text: parent.text; color: "#E27A61"; font.pixelSize: 7.5 * root.s; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                ToolTip.visible: hovered
+                ToolTip.text: "Clear the playlist filter and return to the full catalog"
+            }
+        }
+
         TextField {
             id: searchField
             Layout.fillWidth: true
@@ -268,7 +314,9 @@ Item {
                 id: arrangeByFilter
                 Layout.fillWidth: true
                 Layout.preferredHeight: 34 * root.s
-                model: ["Song title", "Artist", "Genre", "Tags", "Has video", "Last Modified"]
+                model: app.activePlaylistName.length > 0
+                    ? ["Playlist order", "Song title", "Artist", "Genre", "Tags", "Has video", "Last Modified"]
+                    : ["Song title", "Artist", "Genre", "Tags", "Has video", "Last Modified"]
                 currentIndex: Math.max(0, find(app.songSort))
                 font.pixelSize: 9.5 * root.s
                 palette.text: "#E0E0E0"
