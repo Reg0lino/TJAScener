@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import subprocess
+from quiet_processes import run_hidden
 from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable
@@ -62,7 +63,7 @@ def probe_audio_duration_seconds(audio_path: Path | str, ffprobe_executable: str
         "format=duration:stream=codec_type,duration", "-of", "json", str(path),
     ]
     try:
-        completed = subprocess.run(command, capture_output=True, text=True, timeout=30, check=False)
+        completed = run_hidden(command, capture_output=True, text=True, timeout=30, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"Could not probe audio duration: {exc}") from exc
     if completed.returncode != 0:

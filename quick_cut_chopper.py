@@ -13,6 +13,7 @@ import re
 import secrets
 import shutil
 import subprocess
+from quiet_processes import run_hidden
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -495,7 +496,7 @@ def _filter_complex_file_option_for_version(version_output: str) -> str:
 def _filter_complex_file_option(ffmpeg_executable: str) -> str:
     """Detect whether this FFmpeg supports the modern option-file prefix."""
     try:
-        completed = subprocess.run(
+        completed = run_hidden(
             [ffmpeg_executable, "-version"],
             capture_output=True,
             text=True,

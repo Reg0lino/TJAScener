@@ -11,6 +11,7 @@ import math
 import re
 import shutil
 import subprocess
+from quiet_processes import run_hidden, popen_hidden
 import time
 import uuid
 from dataclasses import dataclass
@@ -42,12 +43,12 @@ def _run_ffmpeg_command(
     request termination from the worker thread.
     """
     if cancellation_event is None:
-        return subprocess.run(command, capture_output=True, text=True, timeout=timeout, check=False)
+        return run_hidden(command, capture_output=True, text=True, timeout=timeout, check=False)
     if cancellation_event.is_set():
         raise VideoRenderCancelled("Background generation was cancelled before FFmpeg started.")
 
     try:
-        process = subprocess.Popen(
+        process = popen_hidden(
             command,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -159,7 +160,7 @@ def probe_media_duration(path: Path | str, ffprobe_path: str | None = None) -> f
         str(media_path),
     ]
     try:
-        completed = subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
+        completed = run_hidden(command, capture_output=True, text=True, timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise VideoReelError(f"Could not inspect {media_path.name}: {exc}") from exc
     if completed.returncode != 0:
@@ -600,7 +601,7 @@ def probe_video_frame_rate(path: Path | str, ffprobe_path: str | None = None) ->
         "-of", "json", str(media_path),
     ]
     try:
-        completed = subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
+        completed = run_hidden(command, capture_output=True, text=True, timeout=60, check=False)
         if completed.returncode == 0:
             payload = json.loads(completed.stdout or "{}")
             streams = payload.get("streams") or []

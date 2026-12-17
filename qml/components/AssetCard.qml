@@ -49,7 +49,7 @@ Item {
             color: "#000000"
             clip: true
             border.width: root.selected ? 2 : 1
-            border.color: root.selected ? root.accentPrimary : "#303030"
+            border.color: root.selected ? root.accentSecondary : "#303030"
 
             Image {
                 anchors.fill: parent

@@ -6,8 +6,8 @@ Dialog {
     id: root
     modal: true
     title: "Configure BG Video / Scene Assignment"
-    width: Math.min(760 * root.s, Overlay.overlay ? Overlay.overlay.width - 48 * root.s : 760 * root.s)
-    height: Math.min(760 * root.s, Overlay.overlay ? Overlay.overlay.height - 48 * root.s : 760 * root.s)
+    width: Math.min(820 * root.s, Overlay.overlay ? Overlay.overlay.width - 32 * root.s : 820 * root.s)
+    height: Math.min(820 * root.s, Overlay.overlay ? Overlay.overlay.height - 32 * root.s : 820 * root.s)
     anchors.centerIn: Overlay.overlay
     padding: 0
 
@@ -332,6 +332,8 @@ Dialog {
                             spacing: 6 * root.s
                             Rectangle {
                                 Layout.fillWidth: true
+                                Layout.preferredWidth: 220 * root.s
+                                Layout.maximumWidth: 240 * root.s
                                 Layout.preferredHeight: 47 * root.s
                                 color: "#050505"
                                 border.color: root.accentSecondary

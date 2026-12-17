@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Property, QProcess, QSettings, QTimer, Signal, Slot
+from quiet_processes import configure_qprocess_no_console
 
 from quick_cut_chopper import (
     QuickCutError,
@@ -143,6 +144,7 @@ class QuickCutBridge(QObject):
             return False
 
         process = QProcess(self)
+        configure_qprocess_no_console(process)
         process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
         process.setProgram(executable)
         process.setArguments(arguments)

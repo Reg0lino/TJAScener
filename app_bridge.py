@@ -7,6 +7,7 @@ from threading import Event
 
 from PySide6.QtCore import QObject, Property, QProcess, QSettings, QThreadPool, QRunnable, QStandardPaths, QTimer, Signal, Slot
 from PySide6.QtWidgets import QFileDialog
+from quiet_processes import configure_qprocess_no_console
 
 from studio_data import scan_song_rows, scan_video_rows, scan_video_collection_rows, validated_video_relative_paths, probe_audio_duration_seconds
 from scene_presets import scene_presets_json
@@ -946,6 +947,7 @@ class StudioBridge(QObject):
             return False
 
         process = QProcess(self)
+        configure_qprocess_no_console(process)
         process.setProcessChannelMode(QProcess.ProcessChannelMode.SeparateChannels)
         process.setProgram(executable)
         process.setArguments(arguments)

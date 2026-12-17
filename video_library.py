@@ -11,6 +11,7 @@ from contextlib import contextmanager
 import shutil
 import sqlite3
 import subprocess
+from quiet_processes import run_hidden
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -131,7 +132,7 @@ def probe_video(path: Path, ffprobe_path: str | None = None) -> dict:
         "-of", "json", str(path),
     ]
     try:
-        completed = subprocess.run(command, capture_output=True, text=True, timeout=45, check=False)
+        completed = run_hidden(command, capture_output=True, text=True, timeout=45, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return {"duration": None, "width": None, "height": None, "fps": "", "codec": "", "error": str(exc)}
     if completed.returncode != 0:
@@ -378,7 +379,7 @@ def make_thumbnail(library_root: Path | str, relative_path: str, duration_second
         "-y", str(target),
     ]
     try:
-        completed = subprocess.run(command, capture_output=True, text=True, timeout=90, check=False)
+        completed = run_hidden(command, capture_output=True, text=True, timeout=90, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise VideoLibraryError(f"Thumbnail generation failed: {exc}") from exc
     if completed.returncode != 0 or not target.is_file():

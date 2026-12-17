@@ -11,6 +11,7 @@ import math
 import re
 import shutil
 import subprocess
+from quiet_processes import run_hidden
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -69,7 +70,7 @@ def probe_video_source(source_path: str | Path) -> dict[str, Any]:
         "-of", "json", str(source),
     ]
     try:
-        completed = subprocess.run(command, capture_output=True, text=True, timeout=60, check=False)
+        completed = run_hidden(command, capture_output=True, text=True, timeout=60, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise VideoChopError(f"Could not inspect source video: {exc}") from exc
     if completed.returncode != 0:
