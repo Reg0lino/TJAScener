@@ -2,6 +2,16 @@
 
 This file records the major features present in the public TJAScener Studio repository. Dates follow the repository's published commit history. The project has not yet adopted semantic version tags; the build label is maintained in `VERSION.txt`.
 
+## 2026-12-17 — Consolidated Studio navigation and assignment controls
+
+### Changed
+
+- Simplified the top-level navigation to **Studio**, **Video Chop**, and **Settings**. The song browser and all background asset categories remain available inside Studio.
+- Removed the duplicate Library and Scenes workspace pages. Existing saved navigation state is migrated: Library and Scenes reopen in Studio, while the former Video Chopper page maps to Video Chop.
+- Made scene and background-video clearing individual song actions from the song cards and metadata editor; these actions do not follow batch selection.
+- Added visible scene/video assignment details, asset-card folder access, and persisted gallery thumbnail sizing without rescanning or regenerating previews.
+- Updated song Title, Artist, and declared Genre editing to write directly to the song folder's TJA chart files with numbered backups.
+
 ## 2026-12-12 — Studio expansion
 
 ### Added

@@ -4,6 +4,8 @@ TJAScener Studio is a Windows desktop application for browsing TJA song librarie
 
 The current application is built with **Python, PySide6, and Qt Quick/QML**. It scans existing song and video libraries in place, prepares background media with FFmpeg, and separates media generation from the final TJA write operation.
 
+The top-level workspaces are **Studio**, **Video Chop**, and **Settings**. Studio contains the song browser and the asset browser; **Scenes**, **Visualizers**, **Generated Reels**, and **Music Videos** are tabs inside the Studio asset browser.
+
 > **Current build:** Phase 4 Functional Foundation  
 > **Build date:** 2026-12-12  
 > **Repository:** [Reg0lino/TJAScener](https://github.com/Reg0lino/TJAScener)  
@@ -25,14 +27,14 @@ The current application is built with **Python, PySide6, and Qt Quick/QML**. It 
 
 ### Song metadata and favorites
 
-- Song tags and app-only title, artist, and genre overrides are stored locally. These edits do not rewrite the TJA headers.
+- Song tags are stored locally. Title, artist, and declared genre edits write directly to every TJA chart file in the song folder, with a non-overwriting numbered `.tja.bak` backup for each changed file.
 - TJAScener App Favorites are independent of game favorites.
 - The Game Favorites importer reads `Songs/14 Favorites/song_list.txt` from the configured Songs folder. It is read-only, supports UTF-8 and CP932, and reports matched, unmatched, malformed, and ambiguous entries. It does not modify YataiDON's favorites file.
 - Video display names and tags are maintained as library metadata; source video filenames are not renamed by these edits.
 
 ### Background asset library
 
-The Library provides separate views for:
+The Studio asset browser provides separate views for:
 
 - **Scenes** — scene preset codes and available scene screenshots.
 - **Visualizers** — reusable visualizer clips and segments.
@@ -93,7 +95,7 @@ The **Video Chop** workspace contains two tools.
 
 #### Quick-Cut Chop
 
-- Uses selected items from **Library → Visualizers** as source material. Generated Reels and Music Videos are not accepted as Quick-Cut inputs.
+- Uses selected items from **Studio → Visualizers** as source material. Generated Reels and Music Videos are not accepted as Quick-Cut inputs.
 - Divides every selected source into randomized, non-overlapping sections. The default cut range is 1–5 seconds; the controls allow a range from 1 to 30 seconds.
 - Interleaves the shuffled sections from different sources, avoiding consecutive cuts from the same source whenever possible.
 - Retains all usable source footage rather than silently dropping short remainders.

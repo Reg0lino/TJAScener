@@ -287,7 +287,11 @@ class PackageIntegrityTests(unittest.TestCase):
         main = (ROOT / "qml" / "Main.qml").read_text(encoding="utf-8")
         page = (ROOT / "qml" / "pages" / "VideoChopperPage.qml").read_text(encoding="utf-8")
         bridge = (ROOT / "app_bridge.py").read_text(encoding="utf-8")
-        self.assertIn('"Video Chopper", "Settings"', main)
+        self.assertIn('model: ["Studio", "Video Chop", "Settings"]', main)
+        self.assertIn('currentIndex: window.activePage === "Studio" ? 0 : window.activePage === "Video Chop" ? 1 : 2', main)
+        self.assertIn('if (savedPage === "Video Chopper") return "Video Chop"', main)
+        self.assertIn('if (savedPage === "Library" || savedPage === "Scenes") return "Studio"', main)
+        self.assertNotIn('forcedTab: "Scenes"', main)
         self.assertIn("VideoChopperPage", main)
         self.assertIn('modal: true', page)
         self.assertIn('CANCEL CHOP', page)
@@ -309,6 +313,15 @@ class PackageIntegrityTests(unittest.TestCase):
         self.assertIn("Search title, artist, genre or tags", source)
         self.assertIn("songSearchTimer", source)
         self.assertIn("ScrollBar.vertical", source)
+
+
+    def test_local_patch_helpers_and_backup_snapshots_are_gitignored(self) -> None:
+        ignore = (ROOT / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("/Apply_TJAScener_*.py", ignore)
+        self.assertIn("/Fix_Stale_Package_Integrity_Tests.py", ignore)
+        self.assertIn("/TJAScener-*-Patch.zip", ignore)
+        self.assertIn("*.bak", ignore)
+        self.assertIn("*.bak.*", ignore)
 
 
 if __name__ == "__main__":

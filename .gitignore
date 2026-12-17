@@ -68,3 +68,11 @@ dist/
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# LOCAL PATCH HELPERS AND PATCH ARCHIVES
+/Apply_TJAScener_*.py
+/Fix_Stale_Package_Integrity_Tests.py
+/TJAScener-*-Patch.zip
+# LOCAL BACKUP SNAPSHOTS
+*.bak
+*.bak.*

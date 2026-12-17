@@ -31,7 +31,12 @@ ApplicationWindow {
     property var hiddenSceneCodes: studio.loadStringList("scenes/hiddenCodes")
     property bool showHiddenScenes: studio.loadString("scenes/showHidden", "false") === "true"
     property var sceneCatalogRows: []
-    property string activePage: studio.loadString("ui/activePage", "Studio")
+    property string activePage: {
+        const savedPage = studio.loadString("ui/activePage", "Studio")
+        if (savedPage === "Video Chopper") return "Video Chop"
+        if (savedPage === "Library" || savedPage === "Scenes") return "Studio"
+        return savedPage
+    }
     property string currentAssetTab: studio.loadString("ui/assetTab", "Visualizers")
     property string songSearchText: studio.loadString("filters/songSearch", "")
     property string genreFilter: studio.loadString("filters/genre", "All genres")
@@ -123,8 +128,6 @@ ApplicationWindow {
     function navigate(pageName) {
         activePage = pageName
         studio.saveString("ui/activePage", pageName)
-        if (pageName === "Scenes") setAssetTab("Scenes")
-        else if (pageName === "Library" && currentAssetTab === "Scenes") setAssetTab("Visualizers")
         studio.setStatus("Workspace: " + pageName)
     }
 
@@ -1321,7 +1324,8 @@ ApplicationWindow {
     Component.onCompleted: {
         try { assignmentDrafts = JSON.parse(studio.loadString("session/assignmentDrafts", "{}")) }
         catch (error) { assignmentDrafts = ({}) }
-        if (["Studio", "Library", "Scenes", "Video Chopper", "Settings"].indexOf(activePage) < 0) activePage = "Studio"
+        if (["Studio", "Video Chop", "Settings"].indexOf(activePage) < 0) activePage = "Studio"
+        studio.saveString("ui/activePage", activePage)
         if (themeOptions.indexOf(themeName) < 0) {
             themeName = "Taiko Signal"
             studio.saveString("ui/theme", themeName)
@@ -1403,7 +1407,7 @@ ApplicationWindow {
             RowLayout {
                 spacing: window.p(4)
                 Repeater {
-                    model: ["Studio", "Library", "Scenes", "Video Chopper", "Settings"]
+                    model: ["Studio", "Video Chop", "Settings"]
                     delegate: Button {
                         required property string modelData
                         text: modelData
@@ -1479,7 +1483,7 @@ ApplicationWindow {
             id: pageStack
             Layout.fillWidth: true
             Layout.fillHeight: true
-            currentIndex: window.activePage === "Studio" ? 0 : window.activePage === "Library" ? 1 : window.activePage === "Scenes" ? 2 : window.activePage === "Video Chopper" ? 3 : 4
+            currentIndex: window.activePage === "Studio" ? 0 : window.activePage === "Video Chop" ? 1 : 2
 
             Item {
                 ColumnLayout {
@@ -1524,30 +1528,6 @@ ApplicationWindow {
                 }
             }
 
-            Item {
-                AssetBrowserPane {
-                    anchors.fill: parent
-                    app: window
-                    recentTags: window.recentTags
-                    scalePercent: window.scalePercent
-                    accentPrimary: window.accentPrimary
-                    accentSecondary: window.accentSecondary
-                    showTabs: true
-                }
-            }
-
-            Item {
-                AssetBrowserPane {
-                    anchors.fill: parent
-                    app: window
-                    recentTags: window.recentTags
-                    scalePercent: window.scalePercent
-                    accentPrimary: window.accentPrimary
-                    accentSecondary: window.accentSecondary
-                    showTabs: false
-                    forcedTab: "Scenes"
-                }
-            }
 
             Item {
                 VideoChopperPage {
