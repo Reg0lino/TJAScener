@@ -4,6 +4,8 @@ This file records the major features present in the public TJAScener Studio repo
 
 ## 2026-12-17 — Consolidated Studio navigation and assignment controls
 
+- Wired the consolidated Video Chop workspace through its mode selector, keeping both Long Video Chop and Quick-Cut Chop accessible.
+
 ### Changed
 
 - Simplified the top-level navigation to **Studio**, **Video Chop**, and **Settings**. The song browser and all background asset categories remain available inside Studio.

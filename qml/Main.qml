@@ -1530,7 +1530,7 @@ ApplicationWindow {
 
 
             Item {
-                VideoChopperPage {
+                VideoChopPage {
                     anchors.fill: parent
                     scalePercent: window.scalePercent
                     accentPrimary: window.accentPrimary

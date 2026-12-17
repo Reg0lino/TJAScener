@@ -177,7 +177,7 @@ class SignedVideoOffsetTests(unittest.TestCase):
                 [
                     ffmpeg, "-hide_banner", "-loglevel", "info", "-i", str(output),
                     "-vf", "select='eq(n,0)+eq(n,6)+eq(n,15)',signalstats,metadata=print:file=-",
-                    "-vsync", "0", "-f", "null", "-",
+                    "-fps_mode", "passthrough", "-f", "null", "-",
                 ],
                 capture_output=True, text=True, timeout=60, check=False,
             )
