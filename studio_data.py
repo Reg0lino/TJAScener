@@ -16,6 +16,8 @@ from collections import Counter, defaultdict
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Callable
 
+from scene_presets import SCENE_PRESETS
+
 from tja_catalog import (
     discover_tja_files,
     inspect_tja_for_catalog,
@@ -246,6 +248,26 @@ def scan_song_rows(
         relative_folder = folder.relative_to(root).as_posix()
         song_id = hashlib.sha1(relative_folder.encode("utf-8")).hexdigest()[:18]
         audio_path, audio_status = find_song_audio(folder, records)
+        scene_assignments = list(dict.fromkeys(
+            str(record.scene_preset).strip() for record in records if str(record.scene_preset or "").strip()
+        ))
+        video_references = list(dict.fromkeys(
+            str(record.bgmovie_reference).strip() for record in records if str(record.bgmovie_reference or "").strip()
+        ))
+        scene_names = dict(SCENE_PRESETS)
+        scene_assignment_label = " · ".join(
+            f"{scene_names.get(code, 'Unknown scene')} [{code}]" for code in scene_assignments
+        ) or "—"
+        video_assignment_label = " · ".join(
+            (PureWindowsPath(reference).name or reference) for reference in video_references
+        ) or "—"
+        assignment_details = "\n".join(
+            f"{record.tja_path.name}: SCENE {record.scene_preset or '—'} · "
+            f"BG {record.bgmovie_reference or '—'}"
+            + (f" · resolved {record.bgmovie_path}" if record.bgmovie_path is not None else "")
+            for record in records
+        ) or "No TJA chart files found."
+        declared_genre = next((record.declared_genre for record in records if record.declared_genre), "")
         rows.append({
             "songId": song_id,
             "title": title,
@@ -259,6 +281,7 @@ def scan_song_rows(
             "titleSubtitlePairs": [{"title": title_value, "subtitle": subtitle_value}
                                    for title_value, subtitle_value in title_subtitle_pairs],
             "genre": genre,
+            "declaredGenre": declared_genre,
             "genreSource": genre_source,
             "collection": collection,
             "category": category,
@@ -273,7 +296,11 @@ def scan_song_rows(
             # alternate TJA files (for example, separate Ura variants).
             "chartPaths": [str(record.tja_path.resolve()) for record in records],
             "scenePreset": next((r.scene_preset for r in records if r.scene_preset), ""),
-            "videoReferences": [r.bgmovie_reference for r in records if r.bgmovie_reference],
+            "sceneAssignments": scene_assignments,
+            "sceneAssignmentLabel": scene_assignment_label,
+            "videoReferences": video_references,
+            "videoAssignmentLabel": video_assignment_label,
+            "assignmentDetails": assignment_details,
             "readErrors": sum(1 for r in records if r.error),
             "searchText": " ".join((title, artist, genre, collection, category, relative_folder)),
         })

@@ -91,6 +91,8 @@ ApplicationWindow {
     property string songMetadataTitle: ""
     property string songMetadataArtist: ""
     property string songMetadataGenre: ""
+    property string assignmentRemovalHeader: ""
+    property var assignmentRemovalSongIds: []
     property string exportSourceMode: studio.loadString("export/sourceMode", "Visualizer reel")
     property string exportSequenceMode: studio.loadString("export/sequenceMode", "Semi-randomized variety")
     property string exportVisualizerOutputMode: studio.loadString("export/visualizerOutputMode", "One shared reel for all selected songs")
@@ -332,6 +334,12 @@ ApplicationWindow {
                 audioPath: song.audioPath || "", audioStatus: song.audioStatus || "No audio file found",
                 audioFormat: song.audioFormat || "", tags: song.tags || "",
                 backgroundStatus: song.backgroundStatus,
+                sceneAssignmentLabel: song.sceneAssignmentLabel || "—",
+                videoAssignmentLabel: song.videoAssignmentLabel || "—",
+                assignmentDetails: song.assignmentDetails || "",
+                sceneAssignments: song.sceneAssignments || (song.scenePreset ? [song.scenePreset] : []),
+                videoReferences: song.videoReferences || [],
+                declaredGenre: song.declaredGenre || "",
                 folderPath: song.folderPath || "", relativePath: song.relativePath || "",
                 sourceTitle: song.sourceTitle || song.title || "",
                 sourceArtist: song.sourceArtist || song.artist || "",
@@ -728,7 +736,7 @@ ApplicationWindow {
         songMetadataTargetId = song.songId
         songMetadataTitle = song.title || ""
         songMetadataArtist = song.artist || ""
-        songMetadataGenre = song.genre || ""
+        songMetadataGenre = song.metadataOverride === true ? (song.genre || "") : (song.declaredGenre !== undefined ? (song.declaredGenre || "") : (song.sourceGenre || ""))
         songMetadataDialog.open()
     }
 
@@ -736,6 +744,34 @@ ApplicationWindow {
         if (!songMetadataTargetId) return
         studio.saveSongMetadata(songMetadataTargetId, songMetadataTitle, songMetadataArtist, songMetadataGenre)
         songMetadataDialog.close()
+    }
+
+    function hasSelectedAssignment(headerName) {
+        for (let i = 0; i < selectedSongIds.length; ++i) {
+            const song = findSong(selectedSongIds[i])
+            if (!song) continue
+            if (headerName === "SCENEPRESET") {
+                const scenes = song.sceneAssignments || (song.scenePreset ? [song.scenePreset] : [])
+                if (scenes.length > 0) return true
+            } else {
+                const videos = song.videoReferences || []
+                if (videos.length > 0) return true
+            }
+        }
+        return false
+    }
+
+    function requestClearSelectedAssignment(headerName) {
+        if (selectedSongIds.length === 0 || !hasSelectedAssignment(headerName)) return
+        assignmentRemovalHeader = headerName
+        assignmentRemovalSongIds = selectedSongIds.slice(0)
+        clearSongAssignmentDialog.open()
+    }
+
+    function confirmClearSelectedAssignment() {
+        if (assignmentRemovalSongIds.length === 0 || !assignmentRemovalHeader) return
+        studio.clearSongAssignments(assignmentRemovalSongIds, assignmentRemovalHeader)
+        clearSongAssignmentDialog.close()
     }
 
     function addTagToSearch(currentText, tag) {
@@ -1186,6 +1222,23 @@ ApplicationWindow {
         }
         function onVideoScanProgress(current, total, name) {
             studio.setStatus("Indexing videos / thumbnails " + current + " / " + total + " · " + name)
+        }
+        function onTjaEditCompleted(summaryJson) {
+            try {
+                const result = JSON.parse(summaryJson)
+                const backups = result.backupPaths || []
+                let body = (result.summaryText || "TJA write completed.")
+                if (backups.length > 0) {
+                    body += "\n\nBackups created:\n" + backups.slice(0, 8).map(function(path) { return path.split(/[\\/]/).pop() }).join("\n")
+                    if (backups.length > 8) body += "\n…and " + (backups.length - 8) + " more."
+                }
+                window.showNotice(result.operation === "song metadata" ? "TJA metadata saved" : "Assignment removed", body)
+            } catch (error) {
+                window.showNotice("TJA files updated", "The write completed, but its summary could not be decoded: " + error)
+            }
+        }
+        function onTjaEditFailed(message) {
+            window.showNotice("TJA edit failed", message)
         }
         function onScanFailed(message) {
             window.showNotice("Library scan failed", message)
@@ -2372,7 +2425,7 @@ ApplicationWindow {
         contentItem: ColumnLayout {
             spacing: window.p(12)
             Text { text: "EDIT SONG METADATA"; color: "#EEEEEE"; font.pixelSize: window.p(16); font.bold: true }
-            Text { text: "These values are stored in TJAScener only. Your source TJA files are not changed."; color: "#A0A0A0"; font.pixelSize: window.p(10); wrapMode: Text.WordWrap; Layout.fillWidth: true }
+            Text { text: "Changes are written directly to every TJA chart file in this song folder. Each changed file receives one numbered .bak backup; encoding and chart data are preserved."; color: "#A0A0A0"; font.pixelSize: window.p(10); wrapMode: Text.WordWrap; Layout.fillWidth: true }
             Text { text: "Song title"; color: "#DADADA"; font.pixelSize: window.p(11); font.bold: true }
             TextField {
                 id: songMetadataTitleField
@@ -2383,7 +2436,7 @@ ApplicationWindow {
                 font.pixelSize: window.p(12)
                 background: Rectangle { radius: 0; color: "#000000"; border.color: songMetadataTitleField.activeFocus ? window.accentPrimary : "#333333" }
             }
-            Text { text: "Artist"; color: "#DADADA"; font.pixelSize: window.p(11); font.bold: true }
+            Text { text: "Artist / first subtitle credit"; color: "#DADADA"; font.pixelSize: window.p(11); font.bold: true }
             TextField {
                 id: songMetadataArtistField
                 Layout.fillWidth: true
@@ -2393,7 +2446,7 @@ ApplicationWindow {
                 font.pixelSize: window.p(12)
                 background: Rectangle { radius: 0; color: "#000000"; border.color: songMetadataArtistField.activeFocus ? window.accentSecondary : "#333333" }
             }
-            Text { text: "Genre"; color: "#DADADA"; font.pixelSize: window.p(11); font.bold: true }
+            Text { text: "Genre (declared TJA GENRE; blank removes it)"; color: "#DADADA"; font.pixelSize: window.p(11); font.bold: true }
             TextField {
                 id: songMetadataGenreField
                 Layout.fillWidth: true
@@ -2412,6 +2465,44 @@ ApplicationWindow {
                     onClicked: window.saveSongMetadata()
                     background: Rectangle { radius: 0; color: window.accentPrimary }
                     contentItem: Text { text: parent.text; color: "#000000"; font.pixelSize: window.p(11); font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: clearSongAssignmentDialog
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(window.p(520), window.width - window.p(48))
+        title: assignmentRemovalHeader === "SCENEPRESET" ? "Remove scene assignments" : "Remove background assignments"
+        standardButtons: Dialog.NoButton
+        background: Rectangle { radius: 0; color: "#050505"; border.width: 2; border.color: window.accentSecondary }
+        contentItem: ColumnLayout {
+            spacing: window.p(12)
+            Text {
+                Layout.fillWidth: true
+                text: "This will remove " + assignmentRemovalHeader + ": header lines from every TJA chart file belonging to " + assignmentRemovalSongIds.length + " selected song(s)."
+                color: "#E0E0E0"
+                font.pixelSize: window.p(11)
+                wrapMode: Text.WordWrap
+            }
+            Text {
+                Layout.fillWidth: true
+                text: "A numbered .bak backup is created for every changed TJA file. The scene presets and video assets themselves are not deleted."
+                color: "#A0A0A0"
+                font.pixelSize: window.p(10)
+                wrapMode: Text.WordWrap
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Button { text: "CANCEL"; onClicked: clearSongAssignmentDialog.close() }
+                Button {
+                    text: assignmentRemovalHeader === "SCENEPRESET" ? "REMOVE SCENE" : "REMOVE BG VIDEO"
+                    onClicked: window.confirmClearSelectedAssignment()
+                    background: Rectangle { radius: 0; color: "#EF451A" }
+                    contentItem: Text { text: parent.text; color: "#FFFFFF"; font.pixelSize: window.p(10); font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 }
             }
         }

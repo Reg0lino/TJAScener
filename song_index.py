@@ -21,7 +21,7 @@ Progress = Callable[[int, int, str], None]
 
 
 class SongIndexStore:
-    SCHEMA_VERSION = 3
+    SCHEMA_VERSION = 4
 
     def __init__(self, database_path: Path | str) -> None:
         self.database_path = Path(database_path).expanduser()

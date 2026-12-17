@@ -13,6 +13,9 @@ Item {
     property string audioPath: ""
     property string audioStatus: "No audio file found"
     property string backgroundStatus: "Unassigned"
+    property string sceneAssignmentLabel: "—"
+    property string videoAssignmentLabel: "—"
+    property string assignmentDetails: ""
     property string songFolder: ""
     property string lastModifiedUtc: ""
     property string lastOperation: ""
@@ -193,6 +196,24 @@ Item {
                 maximumLineCount: 1
                 Layout.fillWidth: true
                 Layout.minimumWidth: 0
+            }
+            Text {
+                text: "SCENE · " + root.sceneAssignmentLabel + "    BG · " + root.videoAssignmentLabel
+                color: "#84B9E8"
+                font.pixelSize: 7.8 * root.s
+                elide: Text.ElideRight
+                maximumLineCount: 1
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                ToolTip.visible: assignmentMouse.containsMouse && root.assignmentDetails.length > 0
+                ToolTip.text: root.assignmentDetails
+                ToolTip.delay: 350
+                MouseArea {
+                    id: assignmentMouse
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.NoButton
+                }
             }
         }
 

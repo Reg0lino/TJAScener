@@ -409,6 +409,9 @@ Item {
                 accentPrimary: root.accentPrimary
                 accentSecondary: root.accentSecondary
                 backgroundStatus: model.backgroundStatus
+                sceneAssignmentLabel: model.sceneAssignmentLabel || "—"
+                videoAssignmentLabel: model.videoAssignmentLabel || "—"
+                assignmentDetails: model.assignmentDetails || ""
                 songFolder: model.folderPath || ""
                 lastModifiedUtc: model.lastModifiedUtc || ""
                 lastOperation: model.lastOperation || ""
@@ -616,7 +619,7 @@ Item {
         Rectangle {
             visible: app.songBrowserMode === "Folder Tree"
             Layout.fillWidth: true
-            Layout.preferredHeight: 128 * root.s
+            Layout.preferredHeight: 142 * root.s
             color: "#070707"
             border.width: 1
             border.color: "#292929"
@@ -643,6 +646,19 @@ Item {
                     color: "#BBBBBB"
                     font.pixelSize: 8.5 * root.s
                     elide: Text.ElideRight
+                }
+                Text {
+                    Layout.fillWidth: true
+                    text: root.activeSongDetails
+                        ? "SCENE · " + (root.activeSongDetails.sceneAssignmentLabel || "—")
+                            + "    BG · " + (root.activeSongDetails.videoAssignmentLabel || "—")
+                        : ""
+                    color: "#84B9E8"
+                    font.pixelSize: 8 * root.s
+                    elide: Text.ElideRight
+                    ToolTip.visible: assignmentDetailsMouse.containsMouse && !!root.activeSongDetails
+                    ToolTip.text: root.activeSongDetails ? (root.activeSongDetails.assignmentDetails || "") : ""
+                    MouseArea { id: assignmentDetailsMouse; anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.NoButton }
                 }
                 Text {
                     Layout.fillWidth: true
@@ -754,13 +770,39 @@ Item {
                 enabled: app.selectedSongIds.length === 1
                 onClicked: app.openSongMetadataEditor()
                 ToolTip.visible: hovered
-                ToolTip.text: enabled ? "Edit app-only title, artist and genre for this song" : "Select exactly one song to edit metadata"
+                ToolTip.text: enabled ? "Edit title, artist and declared TJA genre for this song" : "Select exactly one song to edit metadata"
                 padding: 2 * root.s
                 leftPadding: 7 * root.s
                 rightPadding: 7 * root.s
                 Layout.preferredHeight: 31 * root.s
                 background: Rectangle { radius: 0; color: "#000000"; border.width: 1; border.color: enabled ? "#4F8C37" : "#303030" }
                 contentItem: Text { text: parent.text; color: parent.enabled ? "#4F8C37" : "#777777"; font.pixelSize: 10.5 * root.s; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+            }
+            Button {
+                text: "Clear Scene"
+                enabled: app.hasSelectedAssignment("SCENEPRESET")
+                onClicked: app.requestClearSelectedAssignment("SCENEPRESET")
+                ToolTip.visible: hovered
+                ToolTip.text: "Remove SCENEPRESET from the selected songs' TJA files"
+                padding: 2 * root.s
+                leftPadding: 7 * root.s
+                rightPadding: 7 * root.s
+                Layout.preferredHeight: 31 * root.s
+                background: Rectangle { radius: 0; color: "#000000"; border.width: 1; border.color: enabled ? "#EF451A" : "#303030" }
+                contentItem: Text { text: parent.text; color: parent.enabled ? "#EF451A" : "#777777"; font.pixelSize: 9.5 * root.s; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+            }
+            Button {
+                text: "Clear BG"
+                enabled: app.hasSelectedAssignment("BGMOVIE")
+                onClicked: app.requestClearSelectedAssignment("BGMOVIE")
+                ToolTip.visible: hovered
+                ToolTip.text: "Remove BGMOVIE from the selected songs' TJA files"
+                padding: 2 * root.s
+                leftPadding: 7 * root.s
+                rightPadding: 7 * root.s
+                Layout.preferredHeight: 31 * root.s
+                background: Rectangle { radius: 0; color: "#000000"; border.width: 1; border.color: enabled ? "#EF451A" : "#303030" }
+                contentItem: Text { text: parent.text; color: parent.enabled ? "#EF451A" : "#777777"; font.pixelSize: 9.5 * root.s; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
             }
             Button {
                 text: "Select visible"

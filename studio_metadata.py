@@ -152,3 +152,11 @@ class SongTagStore:
                      updated_at=CURRENT_TIMESTAMP""",
                 (clean_id, str(title).strip(), str(artist).strip(), str(genre).strip()),
             )
+
+    def delete_metadata(self, song_id: str) -> None:
+        """Remove a legacy app-only override after its values have been written to TJA."""
+        clean_id = str(song_id).strip()
+        if not clean_id:
+            return
+        with self._connection() as connection:
+            connection.execute("DELETE FROM song_metadata_overrides WHERE song_id = ?", (clean_id,))

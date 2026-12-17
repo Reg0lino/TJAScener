@@ -13,6 +13,7 @@ from studio_data import scan_song_rows, scan_video_rows, scan_video_collection_r
 from scene_presets import scene_presets_json
 from video_library import VideoLibraryIndex
 from studio_metadata import SongTagStore
+from tja_metadata_engine import update_song_metadata_files, clear_song_assignment_files
 from song_index import SongIndexStore
 from favorites import FavoritesStore
 from studio_export import PreparedExport, prepare_background_export, apply_prepared_export
@@ -64,6 +65,8 @@ class StudioBridge(QObject):
     videoScanProgress = Signal(int, int, str)
     scanFailed = Signal(str)
     metadataSaved = Signal()
+    tjaEditCompleted = Signal(str)
+    tjaEditFailed = Signal(str)
     recentTagsChanged = Signal()
     favoritesChanged = Signal()
     gameFavoritesLoaded = Signal(str)
@@ -95,6 +98,8 @@ class StudioBridge(QObject):
         self._game_favorites_report: dict = {}
         self._audio_duration_cache: dict[tuple[str, int, int], float] = {}
         self._song_scanning = False
+        self._tja_edit_running = False
+        self._pending_tja_edit: dict = {}
         self._video_scanning = False
         self._export_running = False
         self._export_cancel_event: Event | None = None
@@ -541,6 +546,11 @@ class StudioBridge(QObject):
             self._export_running = False
             self._set_status(f"TJA background update failed: {message}")
             self.exportApplyFailed.emit(message)
+        elif kind == "tja_edit":
+            self._tja_edit_running = False
+            self._pending_tja_edit = {}
+            self._set_status(f"TJA edit failed: {message}")
+            self.tjaEditFailed.emit(message)
         elif kind == "chop_index":
             self._finish_video_chop_index([], index_error=message)
 
@@ -562,6 +572,39 @@ class StudioBridge(QObject):
                     f"{stats.get('reused_songs', 0):,} song records reused"
                 )
             self._set_status(message)
+        elif kind == "tja_edit":
+            self._tja_edit_running = False
+            context = dict(self._pending_tja_edit)
+            self._pending_tja_edit = {}
+            operation = str(context.get("operation", "TJA edit"))
+            song_ids = list(context.get("song_ids", []))
+            legacy_override_warning = ""
+            if operation == "song metadata":
+                for song_id in song_ids:
+                    try:
+                        self._song_tag_store.delete_metadata(song_id)
+                    except Exception as exc:
+                        legacy_override_warning = f"\nLegacy app-only override cleanup failed: {exc}"
+            activity_label = ("Song metadata written to TJA" if operation == "song metadata"
+                              else ("Scene assignment removed" if operation == "SCENEPRESET"
+                                    else "Background video assignment removed"))
+            if song_ids and self.songsConfigured:
+                try:
+                    self._song_index.record_activity(self._songs_root, song_ids, operation=activity_label)
+                except Exception as exc:
+                    self._set_status(f"TJA files updated, but activity history could not be recorded: {exc}")
+            result = dict(result)
+            result["songCount"] = len(song_ids)
+            result["summaryText"] = (
+                f"{activity_label}: {result.get('changedCount', 0)} TJA file(s) changed; "
+                f"{result.get('unchangedCount', 0)} unchanged. "
+                f"Numbered backups created: {len(result.get('backupPaths', []))}." + legacy_override_warning
+            )
+            self.tjaEditCompleted.emit(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+            self.metadataSaved.emit()
+            self._set_status(result["summaryText"])
+            if self.songsConfigured and not self._song_scanning:
+                self._queue_song_index_sync(False)
         elif kind == "videos":
             self._video_scanning = False
             self._video_rows_cache = [dict(row) for row in result]
@@ -615,6 +658,9 @@ class StudioBridge(QObject):
                 self.scanVideos()
 
     def _queue_song_index_sync(self, force: bool = False) -> None:
+        if self._tja_edit_running:
+            self._set_status("A TJA write operation is still running")
+            return
         if self._song_scanning:
             self._set_status("Song index scan is already running")
             return
@@ -850,44 +896,66 @@ class StudioBridge(QObject):
         except Exception as exc:
             self._set_status(f"Could not record song activity: {exc}")
 
+    def _start_tja_edit(self, operation: str, song_ids: list[str], task) -> None:
+        if self._tja_edit_running or self._song_scanning:
+            message = "Wait for the current song scan or TJA write to finish before editing metadata."
+            self._set_status(message)
+            self.tjaEditFailed.emit(message)
+            return
+        if not self.songsConfigured:
+            message = "Choose a valid Songs folder before editing TJA files."
+            self._set_status(message)
+            self.tjaEditFailed.emit(message)
+            return
+        self._tja_edit_running = True
+        self._pending_tja_edit = {"operation": operation, "song_ids": list(song_ids)}
+        self._set_status("Preparing protected TJA backups and writing the requested header changes…")
+        self._start_worker(ScanWorker("tja_edit", lambda _progress: task()))
+
     @Slot(str, str, str, str)
     def saveSongMetadata(self, song_id: str, title: str, artist: str, genre: str) -> None:
-        if not song_id or not any(value.strip() for value in (title, artist, genre)):
-            self._set_status("Song metadata was not saved: enter at least one metadata value")
+        clean_id = str(song_id).strip()
+        if not clean_id:
+            self.tjaEditFailed.emit("Select one song before saving metadata.")
             return
-        target_row = next((row for row in self._song_rows_cache if str(row.get("songId", "")) == song_id), None)
+        if not str(title).strip():
+            self.tjaEditFailed.emit("Song title cannot be blank.")
+            return
+        target_row = next((row for row in self._song_rows_cache if str(row.get("songId", "")) == clean_id), None)
         if target_row is None:
-            self._set_status("Song is no longer in the current catalogue; rescan before editing")
+            self.tjaEditFailed.emit("Song is no longer in the current catalogue; rescan before editing.")
             return
-        self._song_tag_store.save_metadata(song_id, title, artist, genre)
-        found = False
-        for row in self._song_rows_cache:
-            if str(row.get("songId", "")) != song_id:
-                continue
-            row["title"] = title.strip()
-            row["artist"] = artist.strip()
-            row["genre"] = genre.strip()
-            row["metadataOverride"] = True
-            row["artistSource"] = "Studio metadata override"
-            row["searchText"] = " ".join(str(row.get(key, "")) for key in (
-                "title", "artist", "genre", "collection", "category", "tags", "relativePath"
-            ))
-            found = True
-            break
-        if not found:
-            self._set_status("Song is no longer in the current catalogue; rescan before editing")
+        chart_paths = [str(path) for path in (target_row.get("chartPaths") or []) if str(path)]
+        if not chart_paths:
+            self.tjaEditFailed.emit("No TJA chart files were found for this song folder.")
             return
-        if self.songsConfigured:
-            activity = self._song_index.record_activity(
-                self._songs_root, [song_id], operation="Song metadata edited"
-            )
-            for row in self._song_rows_cache:
-                if str(row.get("songId", "")) == song_id:
-                    row.update(activity.get(song_id, {}))
-                    break
-        self.songsLoaded.emit(json.dumps(self._song_rows_cache, ensure_ascii=False, separators=(",", ":")))
-        self.metadataSaved.emit()
-        self._set_status("Saved app-only metadata override for the selected song; source TJA was not changed")
+        self._start_tja_edit(
+            "song metadata", [clean_id],
+            lambda: update_song_metadata_files(chart_paths, title, artist, genre),
+        )
+
+    @Slot("QVariantList", str)
+    def clearSongAssignments(self, song_ids, header_name: str) -> None:
+        key = str(header_name).strip().upper()
+        if key not in {"SCENEPRESET", "BGMOVIE"}:
+            self.tjaEditFailed.emit("Only SCENEPRESET and BGMOVIE assignments can be removed here.")
+            return
+        clean_ids = list(dict.fromkeys(str(value) for value in song_ids if str(value)))
+        if not clean_ids:
+            self.tjaEditFailed.emit("Select one or more songs before clearing an assignment.")
+            return
+        paths: list[str] = []
+        for song_id in clean_ids:
+            row = next((item for item in self._song_rows_cache if str(item.get("songId", "")) == song_id), None)
+            if row is None:
+                self.tjaEditFailed.emit(f"Song {song_id} is no longer in the current catalogue; rescan first.")
+                return
+            paths.extend(str(path) for path in (row.get("chartPaths") or []) if str(path))
+        paths = list(dict.fromkeys(paths))
+        if not paths:
+            self.tjaEditFailed.emit("No TJA chart files were found for the selected songs.")
+            return
+        self._start_tja_edit(key, clean_ids, lambda: clear_song_assignment_files(paths, key))
 
     @Slot(result=str)
     def chooseVideoChopSource(self) -> str:
