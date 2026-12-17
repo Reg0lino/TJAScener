@@ -117,7 +117,7 @@ class PackageIntegrityTests(unittest.TestCase):
 
     def test_tja_writes_are_separated_from_read_only_catalog_scan(self) -> None:
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("does not modify the existing Tkinter", readme)
+        self.assertIn("Python, PySide6, and Qt Quick/QML", readme)
         bridge = (ROOT / "app_bridge.py").read_text(encoding="utf-8")
         self.assertIn("prepareExport", bridge)
         self.assertIn("applyPreparedExport", bridge)
@@ -143,7 +143,9 @@ class PackageIntegrityTests(unittest.TestCase):
         self.assertIn('"tjascener.ico"', bridge)
         self.assertIn('"tjascener.png"', bridge)
         app = (ROOT / "app.py").read_text(encoding="utf-8")
-        self.assertIn("app.setWindowIcon(QIcon(bridge.brandIconPath))", app)
+        self.assertIn("QIcon(bridge.brandIconPath)", app)
+        self.assertIn("app.setWindowIcon(app_icon)", app)
+        self.assertIn("window.setIcon(app_icon)", app)
         main = (ROOT / "qml" / "Main.qml").read_text(encoding="utf-8")
         self.assertIn("source: studio.brandIconUrl", main)
 
