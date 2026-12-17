@@ -424,6 +424,7 @@ Item {
                 onOpenAudioRequested: function(path) { studio.openLocalPath(path) }
                 onOpenFolderRequested: function(path) { studio.openLocalPath(path) }
                 onFavoriteToggled: function(id) { app.toggleSongFavorite(id) }
+                onClearAssignmentRequested: function(id, header) { app.requestClearSongAssignment(id, header) }
             }
             MouseArea {
                 // Direct wheel-to-content mapping bypasses Flickable's conservative
@@ -653,7 +654,7 @@ Item {
                         ? "SCENE · " + (root.activeSongDetails.sceneAssignmentLabel || "—")
                             + "    BG · " + (root.activeSongDetails.videoAssignmentLabel || "—")
                         : ""
-                    color: "#84B9E8"
+                    color: "#FCE92B"
                     font.pixelSize: 8 * root.s
                     elide: Text.ElideRight
                     ToolTip.visible: assignmentDetailsMouse.containsMouse && !!root.activeSongDetails
@@ -777,32 +778,6 @@ Item {
                 Layout.preferredHeight: 31 * root.s
                 background: Rectangle { radius: 0; color: "#000000"; border.width: 1; border.color: enabled ? "#4F8C37" : "#303030" }
                 contentItem: Text { text: parent.text; color: parent.enabled ? "#4F8C37" : "#777777"; font.pixelSize: 10.5 * root.s; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-            }
-            Button {
-                text: "Clear Scene"
-                enabled: app.hasSelectedAssignment("SCENEPRESET")
-                onClicked: app.requestClearSelectedAssignment("SCENEPRESET")
-                ToolTip.visible: hovered
-                ToolTip.text: "Remove SCENEPRESET from the selected songs' TJA files"
-                padding: 2 * root.s
-                leftPadding: 7 * root.s
-                rightPadding: 7 * root.s
-                Layout.preferredHeight: 31 * root.s
-                background: Rectangle { radius: 0; color: "#000000"; border.width: 1; border.color: enabled ? "#EF451A" : "#303030" }
-                contentItem: Text { text: parent.text; color: parent.enabled ? "#EF451A" : "#777777"; font.pixelSize: 9.5 * root.s; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
-            }
-            Button {
-                text: "Clear BG"
-                enabled: app.hasSelectedAssignment("BGMOVIE")
-                onClicked: app.requestClearSelectedAssignment("BGMOVIE")
-                ToolTip.visible: hovered
-                ToolTip.text: "Remove BGMOVIE from the selected songs' TJA files"
-                padding: 2 * root.s
-                leftPadding: 7 * root.s
-                rightPadding: 7 * root.s
-                Layout.preferredHeight: 31 * root.s
-                background: Rectangle { radius: 0; color: "#000000"; border.width: 1; border.color: enabled ? "#EF451A" : "#303030" }
-                contentItem: Text { text: parent.text; color: parent.enabled ? "#EF451A" : "#777777"; font.pixelSize: 9.5 * root.s; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
             }
             Button {
                 text: "Select visible"

@@ -746,31 +746,38 @@ ApplicationWindow {
         songMetadataDialog.close()
     }
 
-    function hasSelectedAssignment(headerName) {
-        for (let i = 0; i < selectedSongIds.length; ++i) {
-            const song = findSong(selectedSongIds[i])
-            if (!song) continue
-            if (headerName === "SCENEPRESET") {
-                const scenes = song.sceneAssignments || (song.scenePreset ? [song.scenePreset] : [])
-                if (scenes.length > 0) return true
-            } else {
-                const videos = song.videoReferences || []
-                if (videos.length > 0) return true
-            }
+    function hasSongAssignment(songId, headerName) {
+        const song = findSong(String(songId || ""))
+        if (!song) return false
+        if (headerName === "SCENEPRESET") {
+            const scenes = song.sceneAssignments || (song.scenePreset ? [song.scenePreset] : [])
+            return scenes.length > 0
         }
+        if (headerName === "BGMOVIE")
+            return (song.videoReferences || []).length > 0
         return false
     }
 
-    function requestClearSelectedAssignment(headerName) {
-        if (selectedSongIds.length === 0 || !hasSelectedAssignment(headerName)) return
-        assignmentRemovalHeader = headerName
-        assignmentRemovalSongIds = selectedSongIds.slice(0)
+    function requestClearSongAssignment(songId, headerName) {
+        const cleanSongId = String(songId || "").trim()
+        const key = String(headerName || "").trim().toUpperCase()
+        if (!cleanSongId || ["SCENEPRESET", "BGMOVIE"].indexOf(key) < 0) return
+        const song = findSong(cleanSongId)
+        if (!song) {
+            showNotice("Song not found", "Rescan the song catalog before clearing an assignment.")
+            return
+        }
+        if (!hasSongAssignment(cleanSongId, key)) return
+        assignmentRemovalHeader = key
+        // The bridge accepts a list for its worker API, but the UI deliberately
+        // sends exactly one song ID. Clearing never follows the batch selection.
+        assignmentRemovalSongIds = [cleanSongId]
         clearSongAssignmentDialog.open()
     }
 
-    function confirmClearSelectedAssignment() {
-        if (assignmentRemovalSongIds.length === 0 || !assignmentRemovalHeader) return
-        studio.clearSongAssignments(assignmentRemovalSongIds, assignmentRemovalHeader)
+    function confirmClearSongAssignment() {
+        if (assignmentRemovalSongIds.length !== 1 || !assignmentRemovalHeader) return
+        studio.clearSongAssignments([assignmentRemovalSongIds[0]], assignmentRemovalHeader)
         clearSongAssignmentDialog.close()
     }
 
@@ -2456,6 +2463,71 @@ ApplicationWindow {
                 font.pixelSize: window.p(12)
                 background: Rectangle { radius: 0; color: "#000000"; border.color: songMetadataGenreField.activeFocus ? window.accentSecondary : "#333333" }
             }
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: "#333333" }
+            Text {
+                text: "CURRENT BACKGROUND ASSIGNMENTS"
+                color: "#FCE92B"
+                font.pixelSize: window.p(10)
+                font.bold: true
+                font.letterSpacing: 0.6
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: window.p(8)
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: window.p(2)
+                    Text { text: "SCENE"; color: "#A0A0A0"; font.pixelSize: window.p(9); font.bold: true }
+                    Text {
+                        Layout.fillWidth: true
+                        text: window.findSong(window.songMetadataTargetId)
+                            ? (window.findSong(window.songMetadataTargetId).sceneAssignmentLabel || "—") : "—"
+                        color: "#FCE92B"
+                        font.pixelSize: window.p(10)
+                        elide: Text.ElideRight
+                    }
+                }
+                Button {
+                    text: "CLEAR SCENE"
+                    enabled: window.hasSongAssignment(window.songMetadataTargetId, "SCENEPRESET")
+                    onClicked: window.requestClearSongAssignment(window.songMetadataTargetId, "SCENEPRESET")
+                    Layout.preferredHeight: window.p(29)
+                    background: Rectangle { radius: 0; color: "#080808"; border.width: 1; border.color: parent.enabled ? "#9A3D2F" : "#303030" }
+                    contentItem: Text { text: parent.text; color: parent.enabled ? "#EF725F" : "#555555"; font.pixelSize: window.p(8); font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: window.p(8)
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: window.p(2)
+                    Text { text: "BACKGROUND VIDEO"; color: "#A0A0A0"; font.pixelSize: window.p(9); font.bold: true }
+                    Text {
+                        Layout.fillWidth: true
+                        text: window.findSong(window.songMetadataTargetId)
+                            ? (window.findSong(window.songMetadataTargetId).videoAssignmentLabel || "—") : "—"
+                        color: "#FCE92B"
+                        font.pixelSize: window.p(10)
+                        elide: Text.ElideRight
+                    }
+                }
+                Button {
+                    text: "CLEAR BG"
+                    enabled: window.hasSongAssignment(window.songMetadataTargetId, "BGMOVIE")
+                    onClicked: window.requestClearSongAssignment(window.songMetadataTargetId, "BGMOVIE")
+                    Layout.preferredHeight: window.p(29)
+                    background: Rectangle { radius: 0; color: "#080808"; border.width: 1; border.color: parent.enabled ? "#9A3D2F" : "#303030" }
+                    contentItem: Text { text: parent.text; color: parent.enabled ? "#EF725F" : "#555555"; font.pixelSize: window.p(8); font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                }
+            }
+            Text {
+                text: "Clearing removes only this song's TJA assignment headers. The scene and video assets remain in the library; changed TJA files receive numbered .bak backups."
+                color: "#888888"
+                font.pixelSize: window.p(9)
+                wrapMode: Text.WordWrap
+                Layout.fillWidth: true
+            }
             RowLayout {
                 Layout.fillWidth: true
                 Item { Layout.fillWidth: true }
@@ -2475,14 +2547,17 @@ ApplicationWindow {
         modal: true
         anchors.centerIn: Overlay.overlay
         width: Math.min(window.p(520), window.width - window.p(48))
-        title: assignmentRemovalHeader === "SCENEPRESET" ? "Remove scene assignments" : "Remove background assignments"
+        title: assignmentRemovalHeader === "SCENEPRESET" ? "Remove scene assignment" : "Remove background-video assignment"
         standardButtons: Dialog.NoButton
         background: Rectangle { radius: 0; color: "#050505"; border.width: 2; border.color: window.accentSecondary }
         contentItem: ColumnLayout {
             spacing: window.p(12)
             Text {
                 Layout.fillWidth: true
-                text: "This will remove " + assignmentRemovalHeader + ": header lines from every TJA chart file belonging to " + assignmentRemovalSongIds.length + " selected song(s)."
+                text: "This removes " + assignmentRemovalHeader + " from every TJA chart file in "
+                    + (assignmentRemovalSongIds.length === 1 && window.findSong(assignmentRemovalSongIds[0])
+                        ? window.findSong(assignmentRemovalSongIds[0]).title : "this song")
+                    + "'s song folder. Only this one song is affected."
                 color: "#E0E0E0"
                 font.pixelSize: window.p(11)
                 wrapMode: Text.WordWrap
@@ -2500,7 +2575,7 @@ ApplicationWindow {
                 Button { text: "CANCEL"; onClicked: clearSongAssignmentDialog.close() }
                 Button {
                     text: assignmentRemovalHeader === "SCENEPRESET" ? "REMOVE SCENE" : "REMOVE BG VIDEO"
-                    onClicked: window.confirmClearSelectedAssignment()
+                    onClicked: window.confirmClearSongAssignment()
                     background: Rectangle { radius: 0; color: "#EF451A" }
                     contentItem: Text { text: parent.text; color: "#FFFFFF"; font.pixelSize: window.p(10); font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 }
