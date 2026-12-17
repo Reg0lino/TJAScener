@@ -236,4 +236,17 @@ Item {
             }
         }
     }
+
+    // Draw the selection frame last so the thumbnail image and card contents
+    // cannot paint over it. This frames the complete asset card, not just preview.
+    Rectangle {
+        id: selectionOutline
+        anchors.fill: parent
+        z: 100
+        color: "transparent"
+        border.width: root.selected ? Math.max(2, 2 * root.s) : 0
+        border.color: root.selected ? root.accentSecondary : "transparent"
+        visible: root.selected
+        antialiasing: false
+    }
 }
