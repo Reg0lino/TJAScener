@@ -93,8 +93,8 @@ asset_card_edits = [
 
 asset_pane_edits = [
     (
-        '    property int scalePercent: 100\n',
-        '    property int scalePercent: 100\n    property string thumbnailSize: "Large"\n',
+        '    readonly property real s: scalePercent / 100.0\n',
+        '    property string thumbnailSize: "Large"\n    readonly property real s: scalePercent / 100.0\n',
         "thumbnail-size input property",
     ),
     (
