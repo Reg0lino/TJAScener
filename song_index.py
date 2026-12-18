@@ -150,6 +150,98 @@ class SongIndexStore:
             item["lastModifiedEpoch"] = float(entry["last_modified_epoch"]) if entry else 0.0
         return result
 
+    def refresh_chart_paths(
+        self,
+        songs_root: Path | str,
+        chart_paths: list[str] | tuple[str, ...],
+        rules_path: Path | str | None = None,
+        progress: Progress | None = None,
+    ) -> list[dict]:
+        """Refresh only the song folders containing the supplied changed charts.
+
+        All TJA files in each affected folder are reread to keep the song's
+        aggregate metadata and difficulty variants coherent. Other folders are
+        neither enumerated nor reparsed.
+        """
+        root_path = Path(songs_root).expanduser().resolve()
+        if not root_path.is_dir():
+            raise FileNotFoundError(f"Songs folder does not exist: {root_path}")
+        root = str(root_path)
+
+        affected_folders: dict[str, Path] = {}
+        for raw_path in chart_paths or ():
+            candidate = Path(str(raw_path)).expanduser().resolve()
+            try:
+                candidate.relative_to(root_path)
+            except ValueError:
+                continue
+            if candidate.suffix.casefold() != ".tja" or not candidate.is_file():
+                continue
+            folder = candidate.parent
+            relative_folder = folder.relative_to(root_path).as_posix()
+            affected_folders[relative_folder] = folder
+
+        if not affected_folders:
+            return []
+
+        all_paths: list[Path] = []
+        current_stats: list[tuple[str, str, int, int]] = []
+        for relative_folder, folder in sorted(affected_folders.items(), key=lambda item: item[0].casefold()):
+            charts = sorted(
+                (item for item in folder.iterdir() if item.is_file() and item.suffix.casefold() == ".tja"),
+                key=lambda item: item.name.casefold(),
+            )
+            for chart in charts:
+                try:
+                    stat = chart.stat()
+                except OSError:
+                    continue
+                resolved = chart.resolve()
+                all_paths.append(resolved)
+                current_stats.append((str(resolved), relative_folder, int(stat.st_size), int(stat.st_mtime_ns)))
+
+        changed_rows: list[dict] = []
+        if all_paths:
+            changed_rows = scan_song_rows(
+                root_path,
+                rules_path,
+                progress=(
+                    (lambda current, total, name: progress(current, total, f"Refreshing assigned songs · {name}"))
+                    if progress else None
+                ),
+                paths_override=all_paths,
+            )
+
+        rows_by_folder = {str(row.get("relativePath", "")): row for row in changed_rows}
+        affected = sorted(affected_folders, key=str.casefold)
+        with self._connection() as db:
+            for start in range(0, len(affected), 500):
+                batch = affected[start:start + 500]
+                placeholders = ",".join("?" for _ in batch)
+                parameters = (root, *batch)
+                db.execute(
+                    f"DELETE FROM song_index_rows WHERE root = ? AND relative_folder IN ({placeholders})",
+                    parameters,
+                )
+                db.execute(
+                    f"DELETE FROM song_index_files WHERE root = ? AND relative_folder IN ({placeholders})",
+                    parameters,
+                )
+            db.executemany(
+                "INSERT OR REPLACE INTO song_index_rows(root, relative_folder, song_id, title, data_json) VALUES(?,?,?,?,?)",
+                [
+                    (root, relative_folder, str(row.get("songId", "")), str(row.get("title", "")),
+                     json.dumps(row, ensure_ascii=False, separators=(",", ":")))
+                    for relative_folder, row in rows_by_folder.items()
+                ],
+            )
+            db.executemany(
+                "INSERT INTO song_index_files(root, path, relative_folder, size_bytes, mtime_ns) VALUES(?,?,?,?,?)",
+                [(root, *item) for item in current_stats],
+            )
+
+        return changed_rows
+
     def sync(
         self,
         songs_root: Path | str,

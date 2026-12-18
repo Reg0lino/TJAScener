@@ -508,7 +508,7 @@ Item {
                 Text { text: "Output resolution / FPS"; color: "#888888"; font.pixelSize: root.p(10) }
                 Text { text: preflight ? preflight.outputWidth + "×" + preflight.outputHeight + " / " + preflight.outputFps + " FPS" : "—"; color: "#FFFFFF"; font.pixelSize: root.p(10); font.bold: true }
                 Text { text: "Estimated size"; color: "#888888"; font.pixelSize: root.p(10) }
-                Text { text: preflight ? preflight.estimatedSize + " (estimate)" : "—"; color: "#FFFFFF"; font.pixelSize: root.p(10); font.bold: true }
+                Text { text: preflight ? (preflight.estimatedSizeRange || preflight.estimatedSize) + " (estimate)" : "—"; color: "#FFFFFF"; font.pixelSize: root.p(10); font.bold: true }
                 Text { text: "Output file"; color: "#888888"; font.pixelSize: root.p(10) }
                 Text { text: preflight ? preflight.outputFileName : "—"; color: "#FFFFFF"; font.pixelSize: root.p(10); font.bold: true; elide: Text.ElideMiddle; Layout.fillWidth: true }
             }

@@ -268,6 +268,31 @@ def _select_segments_for_target(
     return selected, remaining
 
 
+def _estimate_output_size_range(
+    width: int,
+    height: int,
+    frame_rate: int,
+    duration_seconds: float,
+) -> tuple[int, int, int]:
+    """Estimate CRF 18 MP4 size from output resolution, FPS, and duration.
+
+    The center estimate is anchored to an observed ~58 MiB render for one
+    minute at 720p/30 FPS. Motion/detail changes CRF output substantially, so
+    low/high bounds are intentionally broad rather than false precision.
+    """
+    output_width = max(2, int(width))
+    output_height = max(2, int(height))
+    fps = max(1, int(frame_rate))
+    duration = max(0.0, float(duration_seconds))
+    pixel_scale = (output_width * output_height) / float(1280 * 720)
+    frame_scale = fps / 30.0
+    nominal = (58.0 * 1024 * 1024) * pixel_scale * frame_scale * (duration / 60.0)
+    low_bytes = max(256 * 1024, int(round(nominal * 0.70)))
+    center_bytes = max(256 * 1024, int(round(nominal)))
+    high_bytes = max(center_bytes, int(round(nominal * 1.35)))
+    return low_bytes, center_bytes, high_bytes
+
+
 def _format_duration_label(seconds: float) -> str:
     total = max(0, int(seconds))
     minutes, remainder = divmod(total, 60)
@@ -335,7 +360,6 @@ def preflight_quick_cut(config: dict[str, Any], videos_root: str | Path) -> dict
     selected_sources: list[dict[str, Any]] = []
     source_segments: dict[int, list[dict[str, Any]]] = {}
     total_source_duration = 0.0
-    total_source_bytes = 0
     total_available_frames = 0
     warnings: list[str] = []
     seed_value = config.get("randomSeed")
@@ -381,7 +405,6 @@ def preflight_quick_cut(config: dict[str, Any], videos_root: str | Path) -> dict
         }
         selected_sources.append(source)
         total_source_duration += duration
-        total_source_bytes += int(asset.size_bytes)
 
     max_fps = max((float(item["fps"] or 0.0) for item in selected_sources), default=30.0)
     output_fps = max(1, min(60, int(round(max_fps or 30.0))))
@@ -448,18 +471,9 @@ def preflight_quick_cut(config: dict[str, Any], videos_root: str | Path) -> dict
     output_width, output_height = _output_dimensions(render_sources, resolution)
     total_duration = sum(int(item["frameCount"]) for item in sequence) / output_fps
     available_duration = total_available_frames / output_fps
-    used_source_duration: dict[int, float] = {}
-    for segment in sequence:
-        selected_index = int(segment["selectedSourceIndex"])
-        used_source_duration[selected_index] = (
-            used_source_duration.get(selected_index, 0.0) + float(segment["durationSeconds"])
-        )
-    estimated_input_bytes = 0.0
-    for source_index, used_seconds in used_source_duration.items():
-        source = selected_sources[source_index]
-        source_duration = max(0.001, float(source["durationSeconds"]))
-        estimated_input_bytes += int(source["sizeBytes"]) * min(1.0, used_seconds / source_duration)
-    estimated_bytes = max(1_000_000, int(estimated_input_bytes * 1.35))
+    estimated_low_bytes, estimated_bytes, estimated_high_bytes = _estimate_output_size_range(
+        output_width, output_height, output_fps, total_duration
+    )
 
     output_folder = root / "Generated_Reels"
     output_path = _unique_output_path(output_folder, output_stem)
@@ -483,12 +497,14 @@ def preflight_quick_cut(config: dict[str, Any], videos_root: str | Path) -> dict
 
     try:
         free_bytes = shutil.disk_usage(root).free
-        if estimated_bytes > free_bytes:
+        if estimated_high_bytes > free_bytes:
             warnings.append(
-                f"Estimated output ({_human_size(estimated_bytes)}) exceeds available free space ({_human_size(free_bytes)})."
+                f"Estimated output upper range ({_human_size(estimated_high_bytes)}) exceeds available free space ({_human_size(free_bytes)})."
             )
-        elif estimated_bytes > free_bytes * 0.80:
-            warnings.append(f"Estimated output will use most of the available free space ({_human_size(free_bytes)} free).")
+        elif estimated_high_bytes > free_bytes * 0.80:
+            warnings.append(
+                f"Estimated output upper range may use most of the available free space ({_human_size(free_bytes)} free)."
+            )
     except OSError:
         pass
 
@@ -522,6 +538,9 @@ def preflight_quick_cut(config: dict[str, Any], videos_root: str | Path) -> dict
         "outputFileName": output_path.name,
         "estimatedBytes": estimated_bytes,
         "estimatedSize": _human_size(estimated_bytes),
+        "estimatedLowBytes": estimated_low_bytes,
+        "estimatedHighBytes": estimated_high_bytes,
+        "estimatedSizeRange": f"{_human_size(estimated_low_bytes)}–{_human_size(estimated_high_bytes)}",
         "warnings": warnings,
         "randomSeed": seed,
         "audioRemoved": True,

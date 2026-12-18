@@ -1251,6 +1251,29 @@ ApplicationWindow {
             if (rows.length > 0 && !findSong(activeSongId)) activateSong(rows[0].songId)
             refreshSongResults()
         }
+        function onSongsPatched(rowsJson) {
+            const rows = window.parseRowsPayload(rowsJson, "Updated song records")
+            if (rows === null || rows.length === 0) return
+            const patchedRows = window.prepareSongRows(rows)
+            const replacementById = Object.create(null)
+            for (let i = 0; i < patchedRows.length; ++i)
+                replacementById[String(patchedRows[i].songId)] = patchedRows[i]
+            const nextCatalog = songCatalogRows.slice()
+            const seenIds = Object.create(null)
+            for (let i = 0; i < nextCatalog.length; ++i) {
+                const id = String(nextCatalog[i].songId)
+                const replacement = replacementById[id]
+                if (replacement) nextCatalog[i] = replacement
+                seenIds[id] = true
+            }
+            for (let i = 0; i < patchedRows.length; ++i) {
+                const id = String(patchedRows[i].songId)
+                if (!seenIds[id]) nextCatalog.push(patchedRows[i])
+            }
+            songCatalogRows = nextCatalog
+            songSortedRowsCache = ({ "Song title": songCatalogRows })
+            refreshSongResults()
+        }
         function onAssetsLoaded(rowsJson) {
             const rows = window.parseRowsPayload(rowsJson, "Video library")
             if (rows === null) return

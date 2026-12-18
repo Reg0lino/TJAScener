@@ -75,6 +75,7 @@ class StudioBridge(QObject):
     # JSON strings provide a stable Python-to-QML contract. Passing Python
     # lists/dicts through Signal(object) leaves nested dicts opaque in some Qt builds.
     songsLoaded = Signal(str)
+    songsPatched = Signal(str)
     assetsLoaded = Signal(str)
     songScanProgress = Signal(int, int, str)
     videoScanProgress = Signal(int, int, str)
@@ -767,31 +768,38 @@ class StudioBridge(QObject):
                 self.scanVideos()
         elif kind == "export_apply":
             self._export_running = False
-            token, result = result
-            prepared = self._pending_exports.pop(str(token), None)
+            token, result, refreshed_rows = result
+            self._pending_exports.pop(str(token), None)
             updated_rows = result.get("updated", []) if isinstance(result, dict) else []
             updated_song_ids = list(dict.fromkeys(
                 str(item.get("songId", "")) for item in updated_rows
                 if isinstance(item, dict) and item.get("songId")
             ))
-            if updated_song_ids and self.songsConfigured:
-                output_paths = [str(path) for path in (prepared.generated_paths if prepared else [])]
-                self._song_index.record_activity(
-                    self._songs_root,
-                    updated_song_ids,
-                    operation="Background assignment",
-                    output_paths=output_paths,
-                )
+            if refreshed_rows:
+                merged_rows = self._merge_song_local_metadata([dict(row) for row in refreshed_rows])
+                replacement_by_id = {str(row.get("songId", "")): row for row in merged_rows}
+                next_rows = []
+                seen_ids = set()
+                for row in self._song_rows_cache:
+                    song_id = str(row.get("songId", ""))
+                    replacement = replacement_by_id.get(song_id)
+                    next_rows.append(replacement if replacement is not None else row)
+                    if song_id:
+                        seen_ids.add(song_id)
+                for song_id, row in replacement_by_id.items():
+                    if song_id and song_id not in seen_ids:
+                        next_rows.append(row)
+                self._song_rows_cache = next_rows
+                self.songsPatched.emit(json.dumps(merged_rows, ensure_ascii=False, separators=(",", ":")))
             payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
             self.exportApplyFinished.emit(payload)
-            self._set_status(
-                f"Background assignments applied · {result.get('updatedCount', 0)} TJA chart(s) updated · "
-                f"{result.get('errorCount', 0)} failed · {len(updated_song_ids)} song(s) timestamped"
+            status = (
+                f"Background assignments applied · {result.get('updatedCount', 0):,} TJA chart(s) updated · "
+                f"{result.get('errorCount', 0):,} failed · {len(updated_song_ids):,} song(s) timestamped"
             )
-            if self.songsConfigured and not self._song_scanning:
-                self.scanSongs()
-            if self.videosConfigured and not self._video_scanning:
-                self.scanVideos()
+            if result.get("catalogRefreshWarnings"):
+                status += " · catalog refresh warning(s): " + "; ".join(result["catalogRefreshWarnings"])
+            self._set_status(status)
 
     def _queue_song_index_sync(self, force: bool = False) -> None:
         if self._tja_edit_running:
@@ -919,10 +927,56 @@ class StudioBridge(QObject):
         if not any(plan.changed for plan in prepared.plans):
             self.exportApplyFailed.emit("There are no TJA changes to apply. Existing backgrounds were preserved or already match.")
             return
-        worker = ScanWorker(
-            "export_apply",
-            lambda progress: (prepared.token, apply_prepared_export(prepared, progress)),
-        )
+        songs_root = self._songs_root if self.songsConfigured else ""
+        rules_path = self.rules_path
+
+        def apply_task(progress):
+            result = apply_prepared_export(prepared, progress)
+            updated_rows = result.get("updated", []) if isinstance(result, dict) else []
+            updated_song_ids = list(dict.fromkeys(
+                str(item.get("songId", "")) for item in updated_rows
+                if isinstance(item, dict) and item.get("songId")
+            ))
+            catalog_warnings = []
+            if updated_song_ids and songs_root:
+                try:
+                    self._song_index.record_activity(
+                        songs_root,
+                        updated_song_ids,
+                        operation="Background assignment",
+                        output_paths=[str(item) for item in prepared.generated_paths],
+                    )
+                except Exception as exc:
+                    catalog_warnings.append(f"Activity history could not be updated: {exc}")
+
+            changed_chart_paths = [
+                str(item.get("path", "")) for item in updated_rows
+                if isinstance(item, dict) and item.get("path")
+            ]
+            refreshed_rows = []
+            if songs_root and changed_chart_paths:
+                try:
+                    refreshed_rows = self._song_index.refresh_chart_paths(
+                        songs_root,
+                        changed_chart_paths,
+                        rules_path,
+                        progress=progress,
+                    )
+                    if not refreshed_rows:
+                        catalog_warnings.append(
+                            "TJA files were updated, but no affected song rows could be refreshed."
+                        )
+                except Exception as exc:
+                    catalog_warnings.append(f"Affected song entries could not be refreshed: {exc}")
+
+            if catalog_warnings:
+                result["catalogRefreshWarnings"] = catalog_warnings
+                result["summaryText"] = str(result.get("summaryText", "")) + (
+                    "\n\nCATALOG REFRESH NOTE\n" + "\n".join(catalog_warnings)
+                )
+            return prepared.token, result, refreshed_rows
+
+        worker = ScanWorker("export_apply", apply_task)
         self._export_running = True
         self._set_status("Applying reviewed TJA updates · creating protected backups before each write…")
         self._start_worker(worker)
