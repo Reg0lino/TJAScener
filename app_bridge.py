@@ -1256,7 +1256,7 @@ class StudioBridge(QObject):
 
     def _finish_video_chop_index(self, rows: list[dict], index_error: str = "") -> None:
         collection = str(self._chop_final_result.get("collectionName") or "")
-        prefix = collection + "/"
+        prefix = "Chops/" + collection + "/"
         self._video_rows_cache = [
             row for row in self._video_rows_cache
             if not str(row.get("relativePath") or "").replace("\\", "/").startswith(prefix)
@@ -1301,6 +1301,29 @@ class StudioBridge(QObject):
         opened = QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve())))
         self._set_status(f"Opened {path.name}" if opened else f"Windows could not open {path.name}")
         return bool(opened)
+
+    @Slot(str, result=bool)
+    def openAssetFolder(self, tab_name: str) -> bool:
+        """Open the configured category root for the active asset-browser tab."""
+        folder_names = {
+            "Visualizers": "Visualizers",
+            "Generated Reels": "Generated_Reels",
+            "Music Videos": "Music_Videos",
+            "Chops": "Chops",
+        }
+        folder_name = folder_names.get(str(tab_name or ""))
+        if not folder_name:
+            self._set_status(f"No library folder is associated with tab: {tab_name}")
+            return False
+        root = Path(self._video_root).expanduser().resolve()
+        folder = (root / folder_name).resolve()
+        if folder.parent != root:
+            self._set_status(f"Library folder path escaped VideoLibrary: {folder}")
+            return False
+        if not folder.is_dir():
+            self._set_status(f"Library folder not found: {folder}")
+            return False
+        return self.openLocalPath(str(folder))
 
     @Slot(str, result=float)
     def probeAudioDurationSeconds(self, path_text: str) -> float:

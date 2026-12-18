@@ -385,7 +385,7 @@ def prepare_background_export(
                 )
             continue
 
-        if mode not in {"Existing generated reel", "Full music video"}:
+        if mode not in {"Existing generated reel", "Chopped clip", "Full music video"}:
             errors.append(f"Unsupported export source mode: {mode}")
             continue
         if not asset_ids:
@@ -396,7 +396,11 @@ def prepare_background_export(
         if len(valid_relatives) != len(asset_ids):
             errors.append("Some selected videos are missing or outside VideoLibrary; rescan and select them again.")
             continue
-        expected_type = "Generated Reel" if mode == "Existing generated reel" else "Music Video"
+        expected_type = {
+            "Existing generated reel": "Generated Reel",
+            "Chopped clip": "Chop",
+            "Full music video": "Music Video",
+        }[mode]
         selected_rows = [assets_by_id.get(relative) for relative in valid_relatives]
         if any(row is None or row.get("assetType") != expected_type for row in selected_rows):
             errors.append(f"The selection contains an item that is not an eligible {expected_type.lower()}.")
@@ -417,7 +421,7 @@ def prepare_background_export(
             source_video = Path(candidate["path"])
             target_video = source_video
             if progress:
-                stage = "Preparing full music video" if mode == "Full music video" else "Preparing existing generated reel"
+                stage = "Preparing full music video" if mode == "Full music video" else "Preparing chopped clip" if mode == "Chopped clip" else "Preparing existing generated reel"
                 progress(progress_index, total_songs, f"{stage} · {song_title}")
             try:
                 # New plans store a common offset/trim/loop policy. Legacy saved
@@ -428,7 +432,7 @@ def prepare_background_export(
                 fade_in_from_black = bool(plan.get("fadeInFromBlack", False))
                 fade_in_duration_ms = int(plan.get("fadeInDurationMs", 350) or 350)
                 trim_long = bool(plan.get("trimToSongDuration", plan.get("trimLongVideos", plan.get("trimMusicVideo", False))))
-                default_loop_short = mode == "Existing generated reel"
+                default_loop_short = mode in {"Existing generated reel", "Chopped clip"}
                 loop_short = bool(plan.get("loopShortVideos", plan.get("loopShortReels", default_loop_short)))
                 needs_song_duration = trim_long or loop_short
                 song_duration: float | None = None

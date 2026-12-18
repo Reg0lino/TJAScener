@@ -183,6 +183,57 @@ class QuickCutChopperTests(unittest.TestCase):
             source_names = {item["relativePath"] for item in first_plan["segments"]}
             self.assertEqual(source_names, {"Visualizers/one.mp4", "Visualizers/two.mp4"})
 
+    def test_preflight_accepts_mixed_visualizer_and_chop_sources(self):
+        @dataclass
+        class FakeAsset:
+            path: Path
+            relative_path: str
+            asset_type: str = "Clip / Loop"
+            duration_seconds: float = 8.0
+            width: int = 640
+            height: int = 360
+            fps: str = "30"
+            size_bytes: int = 1000
+            resolution: str = "640×360"
+            probe_error: str = ""
+
+        class FakeIndex:
+            def __init__(self, root):
+                self.root = Path(root)
+
+            def build_asset(self, path):
+                relative = path.relative_to(self.root).as_posix()
+                kind = "Chop" if relative.casefold().startswith("chops/") else "Clip / Loop"
+                return FakeAsset(path=path, relative_path=relative, asset_type=kind)
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            visualizer = root / "Visualizers" / "Abstract" / "loop.mp4"
+            chop = root / "Chops" / "FreePunkLong1" / "clip_001.mp4"
+            visualizer.parent.mkdir(parents=True)
+            chop.parent.mkdir(parents=True)
+            visualizer.write_bytes(b"visualizer")
+            chop.write_bytes(b"chop")
+            config = {
+                "assetIds": ["Visualizers/Abstract/loop.mp4", "Chops/FreePunkLong1/clip_001.mp4"],
+                "minimumCutSeconds": 1,
+                "maximumCutSeconds": 3,
+                "resolution": "Source quality",
+                "outputName": "Mixed_Quick_Cut",
+                "randomSeed": 17,
+            }
+            with patch("quick_cut_chopper.VideoLibraryIndex", FakeIndex), \
+                 patch("quick_cut_chopper.find_ffmpeg", return_value="ffmpeg"), \
+                 patch("quick_cut_chopper.find_ffprobe", return_value="ffprobe"):
+                plan = preflight_quick_cut(config, root)
+
+            self.assertEqual(plan["sourceCount"], 2)
+            self.assertEqual(
+                {source["relativePath"] for source in plan["sources"]},
+                {"Visualizers/Abstract/loop.mp4", "Chops/FreePunkLong1/clip_001.mp4"},
+            )
+            self.assertEqual(Path(plan["outputFolder"]), root / "Generated_Reels")
+
     def test_real_ffmpeg_builds_one_silent_randomized_montage(self):
         ffmpeg = shutil.which("ffmpeg")
         ffprobe = shutil.which("ffprobe")

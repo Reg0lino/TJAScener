@@ -76,6 +76,7 @@ class VideoChopperTests(unittest.TestCase):
                 "filenamePrefix": "clip",
             }, library)
             self.assertEqual(result["expectedClips"], 5)
+            self.assertEqual(Path(result["outputFolder"]), library / "Chops" / "Preview_Only")
             self.assertTrue(result["audioRemoved"])
             self.assertFalse(Path(result["outputFolder"]).exists())
 
@@ -85,8 +86,8 @@ class VideoChopperTests(unittest.TestCase):
             source = self._make_source(root)
             library = root / "library"
             library.mkdir()
-            collection = library / "Already_There"
-            collection.mkdir()
+            collection = library / "Chops" / "Already_There"
+            collection.mkdir(parents=True)
             (collection / "keep.mp4").write_bytes(b"not touched")
             with self.assertRaises(VideoChopError):
                 preflight_video_chop({
@@ -155,7 +156,7 @@ class VideoChopperTests(unittest.TestCase):
             }
             plan = preflight_video_chop(config, library)
             output = Path(plan["outputFolder"])
-            output.mkdir()
+            output.mkdir(parents=True)
             executable, args = build_ffmpeg_command(config, plan, output / "smoke_%03d.mp4")
             completed = subprocess.run([executable, *args], capture_output=True, text=True, timeout=120, check=False)
             self.assertEqual(completed.returncode, 0, completed.stderr)

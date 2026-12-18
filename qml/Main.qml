@@ -53,6 +53,7 @@ ApplicationWindow {
     property string activeBackgroundMode: studio.loadString("session/backgroundMode", "Visualizer")
     property var selectedSongIds: []
     property var selectedVisualizerIds: []
+    property var selectedChopIds: []
     property var selectedReelIds: []
     property var selectedMusicVideoIds: []
     property var selectedSceneIds: []
@@ -385,7 +386,9 @@ ApplicationWindow {
         const needle = assetSearchText.trim().toLowerCase()
         const requiredType = currentAssetTab === "Scenes" ? "Scene"
             : currentAssetTab === "Visualizers" ? "Visualizer"
-            : currentAssetTab === "Generated Reels" ? "Generated Reel" : "Music Video"
+            : currentAssetTab === "Generated Reels" ? "Generated Reel"
+            : currentAssetTab === "Music Videos" ? "Music Video"
+            : currentAssetTab === "Chops" ? "Chop" : "Music Video"
         let rows = []
         for (let i = 0; i < assetCatalog.count; ++i) {
             const asset = assetCatalog.get(i)
@@ -582,13 +585,16 @@ ApplicationWindow {
     function currentAssetType() {
         return currentAssetTab === "Scenes" ? "Scene"
             : currentAssetTab === "Visualizers" ? "Visualizer"
-            : currentAssetTab === "Generated Reels" ? "Generated Reel" : "Music Video"
+            : currentAssetTab === "Generated Reels" ? "Generated Reel"
+            : currentAssetTab === "Music Videos" ? "Music Video"
+            : currentAssetTab === "Chops" ? "Chop" : "Music Video"
     }
 
     function selectedIdsForType(assetType) {
         if (assetType === "Scene") return selectedSceneIds
         if (assetType === "Visualizer") return selectedVisualizerIds
         if (assetType === "Generated Reel") return selectedReelIds
+        if (assetType === "Chop") return selectedChopIds
         return selectedMusicVideoIds
     }
 
@@ -598,6 +604,7 @@ ApplicationWindow {
         if (assetType === "Scene") selectedSceneIds = ids
         else if (assetType === "Visualizer") selectedVisualizerIds = ids
         else if (assetType === "Generated Reel") selectedReelIds = ids
+        else if (assetType === "Chop") selectedChopIds = ids
         else selectedMusicVideoIds = ids
     }
 
@@ -634,6 +641,7 @@ ApplicationWindow {
 
     function clearAllAssetSelections() {
         selectedVisualizerIds = []
+        selectedChopIds = []
         selectedReelIds = []
         selectedMusicVideoIds = []
         selectedSceneIds = []
@@ -644,6 +652,7 @@ ApplicationWindow {
         const groups = [
             { type: "Scene", ids: selectedSceneIds },
             { type: "Visualizer", ids: selectedVisualizerIds },
+            { type: "Chop", ids: selectedChopIds },
             { type: "Generated Reel", ids: selectedReelIds },
             { type: "Music Video", ids: selectedMusicVideoIds }
         ]
@@ -667,7 +676,7 @@ ApplicationWindow {
     }
 
     function totalSelectedAssetCount() {
-        return selectedSceneIds.length + selectedVisualizerIds.length
+        return selectedSceneIds.length + selectedVisualizerIds.length + selectedChopIds.length
             + selectedReelIds.length + selectedMusicVideoIds.length
     }
 
@@ -797,12 +806,14 @@ ApplicationWindow {
         if (tabName === "Scenes") return "Scene preset"
         if (tabName === "Generated Reels") return "Existing generated reel"
         if (tabName === "Music Videos") return "Full music video"
+        if (tabName === "Chops") return "Chopped clip"
         return "Visualizer reel"
     }
 
     function exportAssetIds(mode) {
         if (mode === "Visualizer reel") return selectedVisualizerIds
         if (mode === "Existing generated reel") return selectedReelIds
+        if (mode === "Chopped clip") return selectedChopIds
         if (mode === "Full music video") return selectedMusicVideoIds
         return selectedSceneIds
     }
@@ -810,6 +821,7 @@ ApplicationWindow {
     function exportAssetType(mode) {
         if (mode === "Visualizer reel") return "Visualizer"
         if (mode === "Existing generated reel") return "Generated Reel"
+        if (mode === "Chopped clip") return "Chop"
         if (mode === "Full music video") return "Music Video"
         return "Scene"
     }
@@ -843,6 +855,7 @@ ApplicationWindow {
         return {
             "Visualizer reel": frameStepForAssets(selectedVisualizerIds),
             "Existing generated reel": frameStepForAssets(selectedReelIds),
+            "Chopped clip": frameStepForAssets(selectedChopIds),
             "Full music video": frameStepForAssets(selectedMusicVideoIds)
         }
     }
@@ -855,11 +868,12 @@ ApplicationWindow {
         const counts = {
             "Visualizer reel": selectedVisualizerIds.length,
             "Existing generated reel": selectedReelIds.length,
+            "Chopped clip": selectedChopIds.length,
             "Full music video": selectedMusicVideoIds.length,
             "Scene preset": selectedSceneIds.length
         }
-        if (counts["Visualizer reel"] + counts["Existing generated reel"] + counts["Full music video"] + counts["Scene preset"] === 0) {
-            showNotice("Select a background", "Choose visualizer clips, an existing reel, a full music video, or a scene preset first.")
+        if (counts["Visualizer reel"] + counts["Existing generated reel"] + counts["Chopped clip"] + counts["Full music video"] + counts["Scene preset"] === 0) {
+            showNotice("Select a background", "Choose visualizer clips, chopped clips, an existing reel, a full music video, or a scene preset first.")
             return
         }
         let preferred = exportModeForTab(currentAssetTab)
@@ -867,12 +881,14 @@ ApplicationWindow {
             if (counts[exportSourceMode]) preferred = exportSourceMode
             else if (counts["Visualizer reel"]) preferred = "Visualizer reel"
             else if (counts["Existing generated reel"]) preferred = "Existing generated reel"
+            else if (counts["Chopped clip"]) preferred = "Chopped clip"
             else if (counts["Full music video"]) preferred = "Full music video"
             else preferred = "Scene preset"
         }
         exportDialog.songCount = selectedSongIds.length
         exportDialog.visualizerCount = counts["Visualizer reel"]
         exportDialog.reelCount = counts["Existing generated reel"]
+        exportDialog.chopCount = counts["Chopped clip"]
         exportDialog.musicVideoCount = counts["Full music video"]
         exportDialog.sceneCount = counts["Scene preset"]
         exportDialog.initialSourceMode = preferred
@@ -1222,6 +1238,7 @@ ApplicationWindow {
             if (collectionOptions.indexOf(collectionFilter) < 0) collectionFilter = "All collections"
 
             selectedVisualizerIds = retainAssetIds(selectedVisualizerIds, "Visualizer", rows)
+            selectedChopIds = retainAssetIds(selectedChopIds, "Chop", rows)
             selectedReelIds = retainAssetIds(selectedReelIds, "Generated Reel", rows)
             selectedMusicVideoIds = retainAssetIds(selectedMusicVideoIds, "Music Video", rows)
             selectedSceneIds = retainAssetIds(selectedSceneIds, "Scene", sceneCatalogRows)
@@ -1330,12 +1347,12 @@ ApplicationWindow {
             themeName = "Taiko Signal"
             studio.saveString("ui/theme", themeName)
         }
-        if (["Scenes", "Visualizers", "Generated Reels", "Music Videos"].indexOf(currentAssetTab) < 0) currentAssetTab = "Visualizers"
+        if (["Scenes", "Visualizers", "Generated Reels", "Music Videos", "Chops"].indexOf(currentAssetTab) < 0) currentAssetTab = "Visualizers"
         if (currentAssetTab === "Scenes" && collectionFilter !== "All collections") {
             collectionFilter = "All collections"
             studio.saveString("filters/collection", collectionFilter)
         }
-        if (["Scene", "Visualizer", "Generated Reel", "Music Video"].indexOf(activeBackgroundMode) < 0) activeBackgroundMode = "Visualizer"
+        if (["Scene", "Visualizer", "Generated Reel", "Music Video", "Chop"].indexOf(activeBackgroundMode) < 0) activeBackgroundMode = "Visualizer"
         if (["List", "Folder Tree"].indexOf(songBrowserMode) < 0) songBrowserMode = "List"
         if (assetSort === "Recommended") {
             assetSort = "Library Order"

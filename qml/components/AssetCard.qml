@@ -32,7 +32,8 @@ Item {
     readonly property real s: scalePercent / 100.0
     readonly property color signalColor: assetType === "Scene" ? "#FCE92B"
         : assetType === "Visualizer" ? "#40A7FF"
-        : assetType === "Generated Reel" ? "#EF451A" : "#4F8C37"
+        : assetType === "Generated Reel" ? "#EF451A"
+        : assetType === "Chop" ? "#8CFF60" : "#4F8C37"
 
     implicitWidth: 248 * s
     implicitHeight: 230 * s

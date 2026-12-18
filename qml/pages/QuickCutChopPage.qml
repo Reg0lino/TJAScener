@@ -31,9 +31,33 @@ Item {
     function p(value) { return Math.round(value * s) }
 
     function sourceIds() {
-        if (!appWindow || !appWindow.selectedVisualizerIds)
-            return []
-        return appWindow.selectedVisualizerIds.slice(0)
+        if (!appWindow) return []
+        const result = appWindow.selectedVisualizerIds ? appWindow.selectedVisualizerIds.slice(0) : []
+        const chops = appWindow.selectedChopIds ? appWindow.selectedChopIds : []
+        for (let i = 0; i < chops.length; ++i) {
+            if (result.indexOf(chops[i]) < 0) result.push(chops[i])
+        }
+        return result
+    }
+
+    function sourceTypeSummary() {
+        if (!appWindow) return ""
+        const visualizers = appWindow.selectedVisualizerIds ? appWindow.selectedVisualizerIds.length : 0
+        const chops = appWindow.selectedChopIds ? appWindow.selectedChopIds.length : 0
+        const parts = []
+        if (visualizers) parts.push(visualizers + " Visualizer(s)")
+        if (chops) parts.push(chops + " Chop(s)")
+        return parts.join(" + ")
+    }
+
+    function sourceTypeLabel() {
+        if (!appWindow) return "—"
+        const visualizers = appWindow.selectedVisualizerIds ? appWindow.selectedVisualizerIds.length : 0
+        const chops = appWindow.selectedChopIds ? appWindow.selectedChopIds.length : 0
+        if (visualizers && chops) return "VISUALIZERS + CHOPS"
+        if (chops) return "CHOPS"
+        if (visualizers) return "VISUALIZERS"
+        return "—"
     }
 
     function sourceNames() {
@@ -74,17 +98,17 @@ Item {
         return (index === 0 ? Math.round(size) : size.toFixed(1)) + " " + units[index]
     }
 
-    function manageSources() {
+    function manageSources(tabName) {
         if (!appWindow) return
-        appWindow.navigate("Library")
-        appWindow.setAssetTab("Visualizers")
+        appWindow.navigate("Studio")
+        appWindow.setAssetTab(tabName || "Visualizers")
     }
 
     function reviewQuickCut() {
         const request = requestObject()
         if (!request.assetIds.length) {
-            errorTitle = "VISUALIZER SOURCES REQUIRED"
-            errorMessage = "Select one or more videos in Library → Visualizers before building a Quick-Cut montage."
+            errorTitle = "VIDEO SOURCES REQUIRED"
+            errorMessage = "Select one or more videos in Studio → Visualizers and/or Chops before building a Quick-Cut montage."
             errorDialog.open()
             return
         }
@@ -189,7 +213,7 @@ Item {
                                 ColumnLayout {
                                     Layout.fillWidth: true
                                     spacing: root.p(2)
-                                    Text { text: sourceIds().length + " Visualizer video(s) selected"; color: "#EEEEEE"; font.pixelSize: root.p(13); font.bold: true; Layout.fillWidth: true }
+                                    Text { text: sourceTypeSummary() + " selected"; color: "#EEEEEE"; font.pixelSize: root.p(13); font.bold: true; Layout.fillWidth: true }
                                     Text { text: "Sources are read directly from your existing VideoLibrary."; color: "#888888"; font.pixelSize: root.p(9); wrapMode: Text.WordWrap; Layout.fillWidth: true }
                                 }
                             }
@@ -198,7 +222,7 @@ Item {
                                 Layout.fillHeight: true
                                 text: sourceIds().length
                                     ? sourceNames().join("  /  ") + (sourceIds().length > 5 ? "  /  +" + (sourceIds().length - 5) + " more" : "")
-                                    : "Select videos in Library → Visualizers. Multiple collections can be used together."
+                                    : "Select videos from Studio → Visualizers and/or Chops. Multiple collections can be combined."
                                 color: sourceIds().length ? "#B8B8B8" : "#777777"
                                 font.pixelSize: root.p(10)
                                 wrapMode: Text.WordWrap
@@ -208,12 +232,20 @@ Item {
                             RowLayout {
                                 Layout.fillWidth: true
                                 Button {
-                                    text: "MANAGE SOURCES IN VIDEO LIBRARY"
-                                    onClicked: root.manageSources()
+                                    text: "MANAGE VISUALIZER SOURCES"
+                                    onClicked: root.manageSources("Visualizers")
                                     background: Rectangle { radius: 0; color: parent.hovered ? "#141414" : "#090909"; border.color: parent.hovered ? root.accentSecondary : "#444444" }
                                     contentItem: Text { text: parent.text; color: "#FFFFFF"; font.pixelSize: root.p(9); font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                                     ToolTip.visible: hovered
-                                    ToolTip.text: "Return to the Visualizers tab. Your current selection is preserved when changing pages."
+                                    ToolTip.text: "Open the Visualizers tab. Your selected Chops remain selected."
+                                }
+                                Button {
+                                    text: "MANAGE CHOP SOURCES"
+                                    onClicked: root.manageSources("Chops")
+                                    background: Rectangle { radius: 0; color: parent.hovered ? "#141414" : "#090909"; border.color: parent.hovered ? "#8CFF60" : "#444444" }
+                                    contentItem: Text { text: parent.text; color: "#8CFF60"; font.pixelSize: root.p(9); font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: "Open the Chops tab. Your selected Visualizers remain selected."
                                 }
                                 Item { Layout.fillWidth: true }
                                 Text { text: "ORIGINALS NEVER MODIFIED"; color: "#8C8C8C"; font.pixelSize: root.p(8); font.bold: true }
@@ -228,7 +260,7 @@ Item {
                         Text { text: "SOURCE COUNT"; color: "#858585"; font.pixelSize: root.p(9); font.bold: true }
                         Text { text: sourceIds().length.toLocaleString(); color: "#EEEEEE"; font.pixelSize: root.p(12); font.bold: true }
                         Text { text: "INPUT TYPE"; color: "#858585"; font.pixelSize: root.p(9); font.bold: true }
-                        Text { text: "VISUALIZERS"; color: "#EEEEEE"; font.pixelSize: root.p(12); font.bold: true }
+                        Text { text: sourceTypeLabel(); color: "#EEEEEE"; font.pixelSize: root.p(11); font.bold: true }
                         Text { text: "CUT LENGTH"; color: "#858585"; font.pixelSize: root.p(9); font.bold: true }
                         Text { text: minimumCutSeconds + "–" + maximumCutSeconds + " sec"; color: "#EEEEEE"; font.pixelSize: root.p(12); font.bold: true }
                         Text { text: "SOURCE USE"; color: "#858585"; font.pixelSize: root.p(9); font.bold: true }

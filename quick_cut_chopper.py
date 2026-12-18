@@ -296,9 +296,9 @@ def preflight_quick_cut(config: dict[str, Any], videos_root: str | Path) -> dict
             raise QuickCutError(f"Could not read {Path(relative).name}: {exc}") from exc
 
         parts = {part.casefold().replace(" ", "_") for part in Path(relative).parts}
-        if asset.asset_type not in {"Clip / Loop", "Segment"} or "music_videos" in parts or "generated_reels" in parts:
+        if asset.asset_type not in {"Clip / Loop", "Segment", "Chop"} or "music_videos" in parts or "generated_reels" in parts:
             raise QuickCutError(
-                f"{Path(relative).name} is not a Visualizer source. Quick-Cut accepts clips/loops from the Visualizers tab only."
+                f"{Path(relative).name} is not an eligible Quick-Cut source. Select a clip from Visualizers or Chops."
             )
         if asset.probe_error:
             raise QuickCutError(f"FFprobe could not inspect {Path(relative).name}: {asset.probe_error}")

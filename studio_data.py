@@ -340,18 +340,26 @@ def validated_video_relative_paths(library_root: Path | str, values) -> list[str
 
 
 def _video_tab_type(asset: VideoAsset) -> str | None:
-    """Map library types into Studio tabs; long-form source bins stay out of pickers."""
+    """Map organized library roots into tabs; long-form source bins stay hidden."""
     source_type = asset.asset_type.casefold()
-    path_lower = asset.relative_path.casefold().replace("\\", "/")
-    # Explicit Music_Videos collections override the generic long-form source
-    # classification: full-length anime openings and music videos are assignable.
+    path_parts = tuple(part.casefold() for part in asset.relative_path.replace("\\", "/").split("/") if part)
+    path_lower = "/".join(path_parts)
+
+    # The organized category root wins over generic FFprobe/catalog types.
+    # This also keeps old Chops collections visible regardless of manifest age.
+    if path_parts and path_parts[0] == "chops":
+        return "Chop"
+    if path_parts and path_parts[0] == "music_videos":
+        return "Music Video"
+    if path_parts and path_parts[0] == "generated_reels":
+        return "Generated Reel"
     if "/music_videos/" in f"/{path_lower}/" or "/music videos/" in f"/{path_lower}/":
         return "Music Video"
     if source_type == "long-form source":
         return None
     if source_type == "generated reel":
         return "Generated Reel"
-    if source_type == "music video" or "/music_videos/" in f"/{path_lower}/" or "/music videos/" in f"/{path_lower}/":
+    if source_type == "music video":
         return "Music Video"
     if source_type in {"clip / loop", "segment"}:
         return "Visualizer"
@@ -432,9 +440,10 @@ def scan_video_collection_rows(
     This avoids rescanning the user's entire video library after a chop operation.
     """
     root = Path(library_root).expanduser().resolve()
-    collection_root = (root / collection_name).resolve()
-    if collection_root.parent != root or not collection_root.is_dir():
-        raise ValueError("The new video collection is missing or outside VideoLibrary.")
+    chops_root = (root / "Chops").resolve()
+    collection_root = (chops_root / collection_name).resolve()
+    if chops_root.parent != root or collection_root.parent != chops_root or not collection_root.is_dir():
+        raise ValueError("The new chop collection is missing or outside VideoLibrary/Chops.")
     paths = sorted(
         (path for path in collection_root.rglob("*") if path.is_file() and path.suffix.casefold() in VIDEO_EXTENSIONS),
         key=lambda path: str(path).casefold(),

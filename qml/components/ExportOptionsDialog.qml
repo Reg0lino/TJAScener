@@ -17,6 +17,7 @@ Dialog {
     property int songCount: 0
     property int visualizerCount: 0
     property int reelCount: 0
+    property int chopCount: 0
     property int musicVideoCount: 0
     property int sceneCount: 0
 
@@ -176,6 +177,15 @@ Dialog {
                         Layout.leftMargin: 31 * root.s
                     }
                     RadioButton {
+                        text: "Use selected chopped clip(s)"
+                        checked: root.sourceMode === "Chopped clip"
+                        enabled: root.chopCount > 0
+                        ButtonGroup.group: sourceGroup
+                        onClicked: root.sourceMode = "Chopped clip"
+                        indicator: SignalIndicator { checked: parent.checked; accent: root.accentPrimary; scaleFactor: root.s }
+                        contentItem: Text { text: parent.text + "  ·  " + root.chopCount + " selected"; color: parent.enabled ? "#EEEEEE" : "#666666"; font.pixelSize: 13 * root.s; leftPadding: 31 * root.s; verticalAlignment: Text.AlignVCenter }
+                    }
+                    RadioButton {
                         text: "Use full music video(s)"
                         checked: root.sourceMode === "Full music video"
                         enabled: root.musicVideoCount > 0
@@ -285,7 +295,7 @@ Dialog {
                 }
 
                 ColumnLayout {
-                    visible: root.sourceMode === "Existing generated reel" || root.sourceMode === "Full music video" || root.sourceMode === "Scene preset"
+                    visible: root.sourceMode === "Existing generated reel" || root.sourceMode === "Chopped clip" || root.sourceMode === "Full music video" || root.sourceMode === "Scene preset"
                     Layout.fillWidth: true
                     spacing: 9 * root.s
                     Text { text: "02 / DISTRIBUTION ACROSS SONGS"; color: root.accentSecondary; font.pixelSize: 12 * root.s; font.bold: true; font.letterSpacing: 0.8 }
@@ -310,7 +320,7 @@ Dialog {
                     RadioButton {
                         text: "Use the same selected background for every song"
                         checked: root.distributionMode === "Same background for every song"
-                        enabled: (root.sourceMode === "Existing generated reel" ? root.reelCount : root.sourceMode === "Full music video" ? root.musicVideoCount : root.sceneCount) === 1
+                        enabled: (root.sourceMode === "Existing generated reel" ? root.reelCount : root.sourceMode === "Chopped clip" ? root.chopCount : root.sourceMode === "Full music video" ? root.musicVideoCount : root.sceneCount) === 1
                         ButtonGroup.group: distributionGroup
                         onClicked: root.distributionMode = "Same background for every song"
                         indicator: SignalIndicator { checked: parent.checked; accent: root.accentPrimary; scaleFactor: root.s }
@@ -319,7 +329,7 @@ Dialog {
                 }
 
                 ColumnLayout {
-                    visible: root.sourceMode === "Existing generated reel" || root.sourceMode === "Full music video"
+                    visible: root.sourceMode === "Existing generated reel" || root.sourceMode === "Chopped clip" || root.sourceMode === "Full music video"
                     Layout.fillWidth: true
                     spacing: 9 * root.s
                     Text { text: "03 / VIDEO TIMING"; color: root.accentSecondary; font.pixelSize: 12 * root.s; font.bold: true; font.letterSpacing: 0.8 }
@@ -502,7 +512,9 @@ Dialog {
                                 ? "Full music videos can be frame-offset, delayed with an optional frozen-frame fade-in, trimmed, or looped. No audio is extracted."
                                 : root.sourceMode === "Scene preset"
                                     ? "Scene presets write a SCENEPRESET code instead of a BGMOVIE video path."
-                                    : "Generated reels can be frame-offset, delayed with an optional frozen-frame fade-in, trimmed, or looped. The original reel remains reusable."
+                                    : root.sourceMode === "Chopped clip"
+                                        ? "Chopped clips can be frame-offset, trimmed, or looped to fit a song. The original chop remains untouched."
+                                        : "Generated reels can be frame-offset, delayed with an optional frozen-frame fade-in, trimmed, or looped. The original reel remains reusable."
                         color: "#929292"; font.pixelSize: 11 * root.s; wrapMode: Text.WordWrap; Layout.fillWidth: true
                     }
                     Text { text: "BUILD & REVIEW starts media preparation and creates a chart-by-chart assignment review. TJA files remain unchanged until you approve the final Apply step."; color: root.accentPrimary; font.pixelSize: 11 * root.s; wrapMode: Text.WordWrap; Layout.fillWidth: true }
@@ -517,7 +529,7 @@ Dialog {
             Layout.leftMargin: 18 * root.s
             Layout.rightMargin: 18 * root.s
             spacing: 10 * root.s
-            Text { text: root.songCount + " song(s)  /  " + (root.sourceMode === "Visualizer reel" ? root.visualizerCount + " clips" : root.sourceMode === "Existing generated reel" ? root.reelCount + " reels" : root.sourceMode === "Full music video" ? root.musicVideoCount + " music videos" : root.sceneCount + " scenes"); color: "#898989"; font.pixelSize: 11 * root.s; Layout.fillWidth: true; elide: Text.ElideRight }
+            Text { text: root.songCount + " song(s)  /  " + (root.sourceMode === "Visualizer reel" ? root.visualizerCount + " clips" : root.sourceMode === "Existing generated reel" ? root.reelCount + " reels" : root.sourceMode === "Chopped clip" ? root.chopCount + " chopped clips" : root.sourceMode === "Full music video" ? root.musicVideoCount + " music videos" : root.sceneCount + " scenes"); color: "#898989"; font.pixelSize: 11 * root.s; Layout.fillWidth: true; elide: Text.ElideRight }
             Button {
                 text: "CANCEL"
                 onClicked: root.reject()
@@ -528,6 +540,7 @@ Dialog {
                 text: "REVIEW SELECTIONS  →"
                 enabled: root.songCount > 0 && ((root.sourceMode === "Visualizer reel" && root.visualizerCount > 0)
                     || (root.sourceMode === "Existing generated reel" && root.reelCount > 0)
+                    || (root.sourceMode === "Chopped clip" && root.chopCount > 0)
                     || (root.sourceMode === "Full music video" && root.musicVideoCount > 0)
                     || (root.sourceMode === "Scene preset" && root.sceneCount > 0))
                 onClicked: {

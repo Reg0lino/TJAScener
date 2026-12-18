@@ -155,9 +155,12 @@ def preflight_video_chop(config: dict[str, Any], videos_root: str | Path) -> dic
     root = Path(videos_root).expanduser().resolve()
     if not root.is_dir():
         raise VideoChopError(f"VideoLibrary folder is not available: {root}")
-    output_dir = (root / collection).resolve()
-    if output_dir.parent != root:
-        raise VideoChopError("Output collection must be a direct child of the configured VideoLibrary folder.")
+    chops_root = (root / "Chops").resolve()
+    if chops_root.parent != root:
+        raise VideoChopError("The Chops folder must be a direct child of the configured VideoLibrary folder.")
+    output_dir = (chops_root / collection).resolve()
+    if output_dir.parent != chops_root:
+        raise VideoChopError("Output collection must be a direct child of VideoLibrary/Chops.")
     if output_dir.exists() and any(output_dir.iterdir()):
         raise VideoChopError(
             f"The collection folder already contains files: {output_dir}\n"

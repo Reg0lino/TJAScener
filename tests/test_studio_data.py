@@ -11,7 +11,7 @@ sys.path.insert(0, str(ROOT))
 from studio_data import scan_song_rows, video_asset_to_row, validated_video_relative_paths
 from tja_catalog import inspect_tja_for_catalog
 from game_favorites import match_favorites, parse_favorites_text
-from video_library import VideoAsset, VideoLibraryIndex
+from video_library import VideoAsset, VideoLibraryIndex, classify_asset
 
 
 class StudioDataTests(unittest.TestCase):
@@ -195,6 +195,26 @@ class StudioDataTests(unittest.TestCase):
         self.assertIsNotNone(row)
         self.assertEqual(row["assetType"], "Visualizer")
         self.assertEqual(row["sourceAssetType"], "Segment")
+
+    def test_video_library_roots_classify_chops_and_keep_real_subcollections(self):
+        self.assertEqual(classify_asset("Chops/FreePunkLong1/FreePunkLong1_001.mp4"), ("FreePunkLong1", "Chop"))
+        self.assertEqual(classify_asset("Chops/Old_Punx/OLD_PUNX_001.mp4"), ("Old_Punx", "Chop"))
+        self.assertEqual(classify_asset("Visualizers/SEENICS/loop.mp4"), ("SEENICS", "Clip / Loop"))
+        self.assertEqual(classify_asset("Generated_Reels/reel.mp4"), ("Generated_Reels", "Generated reel"))
+        self.assertEqual(classify_asset("Music_Videos/Anime/opening.mp4"), ("Anime", "Music Video"))
+
+    def test_chops_path_overrides_generic_segment_type_in_asset_rows(self):
+        asset = VideoAsset(
+            path=Path("/fake/chop_001.mp4"),
+            relative_path="Chops/FreePunkLong1/chop_001.mp4",
+            collection="FreePunkLong1", asset_type="Segment", size_bytes=10,
+            duration_seconds=120, width=640, height=360, fps="30", codec="h264",
+            tags=("punk", "dark"), thumbnail_path=None,
+        )
+        row = video_asset_to_row(asset)
+        self.assertIsNotNone(row)
+        self.assertEqual(row["assetType"], "Chop")
+        self.assertEqual(row["collection"], "FreePunkLong1")
 
     def test_library_metadata_persists_tags_and_app_only_name(self):
         with tempfile.TemporaryDirectory() as tmp:

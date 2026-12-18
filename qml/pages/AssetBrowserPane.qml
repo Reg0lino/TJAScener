@@ -19,6 +19,7 @@ Item {
         if (name === "Scenes") return root.accentPrimary
         if (name === "Visualizers") return "#40A7FF"
         if (name === "Generated Reels") return "#EF451A"
+        if (name === "Chops") return "#8CFF60"
         return "#4F8C37"
     }
 
@@ -46,6 +47,13 @@ Item {
             }
             Item { Layout.fillWidth: true }
             Button {
+                visible: root.showTabs
+                text: app.currentAssetTab === "Scenes" ? "SCENE GALLERY" : "SCENE PRESETS"
+                onClicked: app.setAssetTab("Scenes")
+                background: Rectangle { radius: 0; color: app.currentAssetTab === "Scenes" ? root.accentPrimary : "#000000"; border.width: 1; border.color: root.accentPrimary }
+                contentItem: Text { text: parent.text; color: app.currentAssetTab === "Scenes" ? "#000000" : root.accentPrimary; font.pixelSize: 8 * root.s; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+            }
+            Button {
                 text: app.assetsFavoritesOnly ? "★ FAVORITES" : "☆ FAVORITES"
                 onClicked: app.toggleAssetsFavoritesOnly()
                 background: Rectangle { radius: 0; color: app.assetsFavoritesOnly ? "#211B00" : "#000000"; border.width: 1; border.color: "#FCE92B" }
@@ -59,6 +67,15 @@ Item {
                 contentItem: Text { text: parent.text; color: root.accentPrimary; font.pixelSize: 8 * root.s; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
             }
             Text { text: app.filteredAssets.count + " ASSETS"; color: root.accentPrimary; font.pixelSize: 10 * root.s }
+            Button {
+                visible: root.showTabs && app.currentAssetTab !== "Scenes"
+                text: "OPEN FOLDER"
+                onClicked: studio.openAssetFolder(app.currentAssetTab)
+                background: Rectangle { radius: 0; color: parent.hovered ? "#111111" : "#000000"; border.width: 1; border.color: "#40A7FF" }
+                contentItem: Text { text: parent.text; color: "#40A7FF"; font.pixelSize: 8 * root.s; font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                ToolTip.visible: hovered
+                ToolTip.text: "Open the root folder for this asset category in Windows Explorer."
+            }
             Button {
                 text: "↻"
                 ToolTip.visible: hovered
@@ -74,7 +91,7 @@ Item {
             spacing: 5 * root.s
             visible: root.showTabs
             Repeater {
-                model: ["Scenes", "Visualizers", "Generated Reels", "Music Videos"]
+                model: ["Visualizers", "Generated Reels", "Music Videos", "Chops"]
                 delegate: Button {
                     required property string modelData
                     text: modelData

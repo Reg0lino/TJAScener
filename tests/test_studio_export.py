@@ -182,6 +182,42 @@ class StudioExportTests(unittest.TestCase):
             self.assertNotIn("SCENEPRESET:", content)
             self.assertIn("BGMOVIE:", content)
 
+    def test_selected_chop_can_be_assigned_as_a_background_video(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            songs_root = root / "Songs"
+            video_root = root / "VideoLibrary"
+            songs_root.mkdir()
+            video_root.mkdir()
+            song = self._make_song(songs_root)
+            chop = video_root / "Chops" / "FreePunkLong1" / "clip_001.mp4"
+            chop.parent.mkdir(parents=True)
+            chop.write_bytes(b"fake chopped video")
+            asset = {
+                "assetId": "Chops/FreePunkLong1/clip_001.mp4",
+                "relativePath": "Chops/FreePunkLong1/clip_001.mp4",
+                "sourcePath": str(chop),
+                "title": "FreePunkLong1 clip 001",
+                "assetType": "Chop",
+                "durationSeconds": 120.0,
+            }
+            request = {
+                "groups": [{
+                    "songIds": ["song-1"],
+                    "plan": {
+                        "mode": "Chopped clip",
+                        "assetIds": ["Chops/FreePunkLong1/clip_001.mp4"],
+                        "distributionMode": "Same background for every song",
+                        "trimToSongDuration": False,
+                        "loopShortVideos": False,
+                    },
+                }]
+            }
+            prepared = prepare_background_export(request, [song], [asset], songs_root, video_root)
+            self.assertEqual(len(prepared.plans), 2)
+            self.assertTrue(all(plan.target_kind == "video" for plan in prepared.plans))
+            self.assertTrue(all("/Chops/FreePunkLong1/clip_001.mp4" in plan.target_value.replace("\\", "/") for plan in prepared.plans))
+
     def test_cancelled_visualizer_batch_stops_before_starting_next_song(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

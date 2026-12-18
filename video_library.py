@@ -80,18 +80,31 @@ def format_size(size_bytes: int) -> str:
 
 def classify_asset(relative_path: str) -> tuple[str, str]:
     """Return (collection, asset_type) from the organized library path."""
-    parts = [part for part in Path(relative_path).parts if part not in (".", "")]
+    # Normalize separators explicitly so paths behave the same on Windows and
+    # in tests running on POSIX. The four library roots take precedence over
+    # legacy folder-name heuristics.
+    parts = [part for part in str(relative_path).replace("\\", "/").split("/") if part not in (".", "")]
     if not parts:
         return "Unsorted", "Clip / Loop"
 
-    collection = parts[0] if len(parts) > 1 else "Unsorted"
+    root_name = parts[0].casefold()
     lowered = {part.casefold() for part in parts}
-    if "_chunks_2min" in lowered:
+    category_roots = {"visualizers", "generated_reels", "music_videos", "chops"}
+    if root_name in category_roots and len(parts) > 2:
+        collection = parts[1]
+    else:
+        collection = parts[0] if len(parts) > 1 else "Unsorted"
+
+    if root_name == "chops":
+        asset_type = "Chop"
+    elif root_name == "generated_reels" or "generated_reels" in lowered:
+        asset_type = "Generated reel"
+    elif root_name == "music_videos":
+        asset_type = "Music Video"
+    elif "_chunks_2min" in lowered:
         asset_type = "Segment"
     elif "_source_videos" in lowered:
         asset_type = "Long-form source"
-    elif "generated_reels" in lowered:
-        asset_type = "Generated reel"
     else:
         asset_type = "Clip / Loop"
     return collection, asset_type
@@ -291,7 +304,7 @@ class VideoLibraryIndex:
             connection.execute("UPDATE assets SET thumbnail_path=? WHERE relative_path=?", (str(thumbnail_path), relative_path))
 
     def save_asset_type_override(self, relative_path: str, asset_type: str) -> None:
-        allowed = {"Clip / Loop", "Segment", "Long-form source", "Generated reel", "Music Video"}
+        allowed = {"Clip / Loop", "Segment", "Long-form source", "Generated reel", "Music Video", "Chop"}
         if asset_type not in allowed:
             raise VideoLibraryError(f"Unsupported asset category: {asset_type}")
         with self._connection() as connection:
