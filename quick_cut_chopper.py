@@ -239,8 +239,49 @@ def _unique_output_path(folder: Path, stem: str) -> Path:
     return candidate
 
 
+
+def _select_segments_for_target(
+    sequence: list[dict[str, Any]],
+    target_frames: int,
+    frame_rate: int,
+) -> tuple[list[dict[str, Any]], int]:
+    """Take a randomized, non-overlapping sequence up to a strict frame budget.
+
+    The final section is shortened to the remaining frame budget. No source
+    range is repeated, and any unused tail remains unused rather than looping.
+    """
+    remaining = max(0, int(target_frames))
+    selected: list[dict[str, Any]] = []
+    for segment in sequence:
+        if remaining <= 0:
+            break
+        available = max(0, int(segment.get("frameCount") or 0))
+        if available <= 0:
+            continue
+        take = min(available, remaining)
+        item = dict(segment)
+        item["frameCount"] = take
+        item["durationSeconds"] = take / frame_rate
+        item["trimmedForTarget"] = take < available
+        selected.append(item)
+        remaining -= take
+    return selected, remaining
+
+
+def _format_duration_label(seconds: float) -> str:
+    total = max(0, int(seconds))
+    minutes, remainder = divmod(total, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:d}:{minutes:02d}:{remainder:02d}" if hours else f"{minutes:02d}:{remainder:02d}"
+
+
 def preflight_quick_cut(config: dict[str, Any], videos_root: str | Path) -> dict[str, Any]:
-    """Validate sources/settings and create a reproducible randomized edit plan."""
+    """Validate sources/settings and create a reproducible randomized edit plan.
+
+    The default target_duration mode samples unique, non-overlapping sections
+    up to a requested duration. full_footage retains the original all-footage
+    compilation workflow.
+    """
     if not isinstance(config, dict):
         raise QuickCutError("Quick-Cut settings must be a JSON object.")
 
@@ -260,26 +301,42 @@ def preflight_quick_cut(config: dict[str, Any], videos_root: str | Path) -> dict
     if minimum < 1 or maximum < minimum or maximum > 30:
         raise QuickCutError("Cut lengths must be between 1 and 30 seconds, and maximum cannot be below minimum.")
 
+    mode = str(config.get("mode") or "target_duration").strip().casefold().replace("-", "_").replace(" ", "_")
+    if mode in {"sample", "sampler", "target"}:
+        mode = "target_duration"
+    if mode in {"full", "all", "all_footage"}:
+        mode = "full_footage"
+    if mode not in {"target_duration", "full_footage"}:
+        raise QuickCutError("Choose Target duration sampler or Full footage mode.")
+
+    try:
+        target_duration = int(config.get("targetDurationSeconds", 240))
+    except (TypeError, ValueError) as exc:
+        raise QuickCutError("Target duration must be a whole number of seconds.") from exc
+    if target_duration < 1 or target_duration > 7200:
+        raise QuickCutError("Target duration must be between 1 second and 120 minutes.")
+
     resolution = str(config.get("resolution") or "Source quality")
     if resolution not in {"Source quality", *RESOLUTION_LIMITS}:
-        raise QuickCutError(f"Unsupported output resolution: {resolution}")
+        raise QuickCutError(f"Unsupported Quick-Cut resolution: {resolution}")
     output_stem = _safe_output_stem(config.get("outputName"))
 
     raw_ids = config.get("assetIds") or []
     if not isinstance(raw_ids, list) or not raw_ids:
-        raise QuickCutError("Select at least one Visualizer video in the Video Library first.")
+        raise QuickCutError("Select at least one Visualizer or Chop video in the Video Library first.")
     requested_ids = [str(item).strip() for item in raw_ids if str(item).strip()]
     if len(requested_ids) != len(raw_ids):
-        raise QuickCutError("The Visualizer selection contains an empty source reference.")
+        raise QuickCutError("The source selection contains an empty video reference.")
     valid_relatives = validated_video_relative_paths(root, requested_ids)
     if len(valid_relatives) != len(requested_ids):
         raise QuickCutError("One or more selected videos are missing or outside VideoLibrary. Rescan and select them again.")
 
     index = VideoLibraryIndex(root)
-    sources: list[dict[str, Any]] = []
+    selected_sources: list[dict[str, Any]] = []
     source_segments: dict[int, list[dict[str, Any]]] = {}
     total_source_duration = 0.0
     total_source_bytes = 0
+    total_available_frames = 0
     warnings: list[str] = []
     seed_value = config.get("randomSeed")
     try:
@@ -322,21 +379,24 @@ def preflight_quick_cut(config: dict[str, Any], videos_root: str | Path) -> dict
             "sizeBytes": int(asset.size_bytes),
             "resolution": asset.resolution,
         }
-        sources.append(source)
+        selected_sources.append(source)
         total_source_duration += duration
         total_source_bytes += int(asset.size_bytes)
 
-    # Choose the output frame rate before partitioning so every cut boundary is
-    # frame-aligned. This prevents rounding error from accumulating across a
-    # long montage containing hundreds of short segments.
-    output_width, output_height = _output_dimensions(sources, resolution)
-    max_fps = max((float(item["fps"] or 0.0) for item in sources), default=30.0)
+    max_fps = max((float(item["fps"] or 0.0) for item in selected_sources), default=30.0)
     output_fps = max(1, min(60, int(round(max_fps or 30.0))))
     minimum_frames = max(1, int(math.ceil(minimum * output_fps - 1e-9)))
+    maximum_frames = max(minimum_frames, int(math.floor(maximum * output_fps + 1e-9)))
 
-    for source_index, source in enumerate(sources):
+    # Partition each source independently into frame-aligned, contiguous cuts.
+    # The resulting pieces are mutually exclusive; sampling can therefore only
+    # choose a source time range once.
+    for source_index, source in enumerate(selected_sources):
         duration = float(source["durationSeconds"])
-        frame_lengths = partition_duration_frames(duration, output_fps, minimum, maximum, rng)
+        source_frames = max(1, int(math.floor(duration * output_fps + 1e-9)))
+        frame_lengths = _partition_integer_units(
+            source_frames, minimum_frames, maximum_frames, rng
+        )
         cursor_frames = 0
         planned: list[dict[str, Any]] = []
         for cut_number, frame_count in enumerate(frame_lengths, start=1):
@@ -353,20 +413,74 @@ def preflight_quick_cut(config: dict[str, Any], videos_root: str | Path) -> dict
             cursor_frames += frame_count
         if planned:
             source_segments[source_index] = planned
+            total_available_frames += sum(int(item["frameCount"]) for item in planned)
         if duration < minimum:
-            warnings.append(f"{source['fileName']}: source is shorter than the {minimum}s minimum; its {duration:.2f}s section will be retained.")
-        elif any(int(item["frameCount"]) < minimum_frames for item in planned):
-            warnings.append(f"{source['fileName']}: its final remainder is shorter than {minimum}s; it will be retained to avoid discarding footage.")
+            warnings.append(
+                f"{source['fileName']}: source is shorter than the {minimum}s minimum; its complete {duration:.2f}s duration remains eligible."
+            )
 
-    sequence = interleave_source_segments(source_segments, rng)
-    if not sequence:
+    randomized_sequence = interleave_source_segments(source_segments, rng)
+    if not randomized_sequence:
         raise QuickCutError("No usable video sections could be planned from the selected sources.")
-    total_duration = sum(float(item["durationSeconds"]) for item in sequence)
+
+    if mode == "target_duration":
+        target_frames = max(1, int(math.floor(target_duration * output_fps + 1e-9)))
+        sequence, unfilled_frames = _select_segments_for_target(
+            randomized_sequence, target_frames, output_fps
+        )
+    else:
+        sequence = [dict(item) for item in randomized_sequence]
+        unfilled_frames = 0
+
+    if not sequence:
+        raise QuickCutError("No usable video sections fit the requested Quick-Cut duration.")
+
+    # Compact the FFmpeg input list to only files that actually contribute. The
+    # source index stored in the manifest remains available separately.
+    selected_source_indexes = sorted({int(item["sourceIndex"]) for item in sequence})
+    source_index_map = {old: new for new, old in enumerate(selected_source_indexes)}
+    render_sources = [selected_sources[index] for index in selected_source_indexes]
+    for segment in sequence:
+        old_index = int(segment["sourceIndex"])
+        segment["selectedSourceIndex"] = old_index
+        segment["sourceIndex"] = source_index_map[old_index]
+
+    output_width, output_height = _output_dimensions(render_sources, resolution)
+    total_duration = sum(int(item["frameCount"]) for item in sequence) / output_fps
+    available_duration = total_available_frames / output_fps
+    used_source_duration: dict[int, float] = {}
+    for segment in sequence:
+        selected_index = int(segment["selectedSourceIndex"])
+        used_source_duration[selected_index] = (
+            used_source_duration.get(selected_index, 0.0) + float(segment["durationSeconds"])
+        )
+    estimated_input_bytes = 0.0
+    for source_index, used_seconds in used_source_duration.items():
+        source = selected_sources[source_index]
+        source_duration = max(0.001, float(source["durationSeconds"]))
+        estimated_input_bytes += int(source["sizeBytes"]) * min(1.0, used_seconds / source_duration)
+    estimated_bytes = max(1_000_000, int(estimated_input_bytes * 1.35))
+
     output_folder = root / "Generated_Reels"
     output_path = _unique_output_path(output_folder, output_stem)
 
-    # A planning estimate, not a guarantee: CRF 18 output varies by motion/detail.
-    estimated_bytes = max(total_source_bytes, int(total_source_bytes * 1.35))
+    if mode == "target_duration":
+        if unfilled_frames > 0:
+            warnings.append(
+                f"Only {_format_duration_label(total_duration)} of the requested "
+                f"{_format_duration_label(target_duration)} is available. The montage will be shorter; "
+                "source footage will not be repeated."
+            )
+        elif total_duration + (1.0 / output_fps) < available_duration:
+            warnings.append(
+                f"Using {_format_duration_label(total_duration)} of {_format_duration_label(available_duration)} "
+                "available footage. Unselected source sections will remain unused."
+            )
+    if len(sequence) > 800:
+        warnings.append(f"This montage contains {len(sequence):,} cuts; FFmpeg will build a large filter graph.")
+    if output_width >= 3840:
+        warnings.append("Source quality is 4K or higher. Encoding a high-resolution montage may take a substantial amount of time and storage.")
+
     try:
         free_bytes = shutil.disk_usage(root).free
         if estimated_bytes > free_bytes:
@@ -377,19 +491,25 @@ def preflight_quick_cut(config: dict[str, Any], videos_root: str | Path) -> dict
             warnings.append(f"Estimated output will use most of the available free space ({_human_size(free_bytes)} free).")
     except OSError:
         pass
-    if len(sequence) > 800:
-        warnings.append(f"This montage contains {len(sequence):,} cuts; FFmpeg will build a large filter graph.")
-    if output_width >= 3840:
-        warnings.append("Source quality is 4K or higher. Encoding a high-resolution montage may take a substantial amount of time and storage.")
 
     return {
         "ok": True,
-        "sources": sources,
-        "sourcePaths": [item["sourcePath"] for item in sources],
+        "mode": mode,
+        "modeLabel": "Target duration sampler" if mode == "target_duration" else "Full footage compilation",
+        "sources": render_sources,
+        "selectedSources": selected_sources,
+        "sourcePaths": [item["sourcePath"] for item in render_sources],
+        "selectedSourcePaths": [item["sourcePath"] for item in selected_sources],
         "segments": sequence,
-        "sourceCount": len(sources),
+        "sourceCount": len(selected_sources),
+        "selectedSourceCount": len(selected_sources),
+        "usedSourceCount": len(render_sources),
+        "usedSourceIndexes": selected_source_indexes,
         "segmentCount": len(sequence),
         "totalDurationSeconds": total_duration,
+        "actualDurationSeconds": total_duration,
+        "targetDurationSeconds": target_duration if mode == "target_duration" else 0,
+        "availableFootageSeconds": available_duration,
         "totalSourceDurationSeconds": total_source_duration,
         "minimumCutSeconds": minimum,
         "maximumCutSeconds": maximum,
@@ -540,12 +660,17 @@ def build_quick_cut_command(
     return executable, arguments
 
 
+
 def write_quick_cut_manifest(preflight: dict[str, Any], output_path: str | Path) -> Path:
     output = Path(output_path).expanduser().resolve()
     manifest_path = output.with_suffix(output.suffix + ".manifest.json")
+    used_sources = list(preflight.get("sources") or [])
+    selected_sources = list(preflight.get("selectedSources") or used_sources)
     payload = {
         "kind": "quick_cut_montage",
         "status": "completed",
+        "mode": preflight.get("mode", "full_footage"),
+        "mode_label": preflight.get("modeLabel", "Full footage compilation"),
         "output_file": output.name,
         "source_files": [
             {
@@ -553,13 +678,19 @@ def write_quick_cut_manifest(preflight: dict[str, Any], output_path: str | Path)
                 "duration_seconds": item["durationSeconds"],
                 "resolution": item["resolution"],
             }
-            for item in preflight["sources"]
+            for item in used_sources
         ],
-        "source_count": preflight["sourceCount"],
+        "selected_sources": [item["relativePath"] for item in selected_sources],
+        "source_count": int(preflight.get("sourceCount", len(selected_sources))),
+        "selected_source_count": int(preflight.get("selectedSourceCount", len(selected_sources))),
+        "used_source_count": int(preflight.get("usedSourceCount", len(used_sources))),
         "segment_count": preflight["segmentCount"],
         "minimum_cut_seconds": preflight["minimumCutSeconds"],
         "maximum_cut_seconds": preflight["maximumCutSeconds"],
+        "requested_duration_seconds": int(preflight.get("targetDurationSeconds") or 0),
+        "available_footage_seconds": preflight.get("availableFootageSeconds", preflight.get("totalSourceDurationSeconds")),
         "output_duration_seconds": preflight["totalDurationSeconds"],
+        "actual_duration_seconds": preflight["totalDurationSeconds"],
         "source_duration_seconds": preflight.get("totalSourceDurationSeconds", preflight["totalDurationSeconds"]),
         "output_resolution": f"{preflight['outputWidth']}×{preflight['outputHeight']}",
         "output_fps": preflight["outputFps"],
@@ -569,11 +700,13 @@ def write_quick_cut_manifest(preflight: dict[str, Any], output_path: str | Path)
         "created_utc": datetime.now(timezone.utc).isoformat(),
         "segments": [
             {
+                "sequence": number,
                 "source": segment["relativePath"],
                 "start_seconds": segment["startSeconds"],
                 "duration_seconds": segment["durationSeconds"],
+                "frame_count": segment.get("frameCount"),
             }
-            for segment in preflight["segments"]
+            for number, segment in enumerate(preflight["segments"], start=1)
         ],
     }
     with manifest_path.open("x", encoding="utf-8", newline="\n") as handle:

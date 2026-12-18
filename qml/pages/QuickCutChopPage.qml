@@ -13,6 +13,8 @@ Item {
 
     property int minimumCutSeconds: studio.loadInt("quickCut/minimumCutSeconds", 1)
     property int maximumCutSeconds: Math.max(minimumCutSeconds, studio.loadInt("quickCut/maximumCutSeconds", 5))
+    property string generationMode: studio.loadString("quickCut/generationMode", "target_duration")
+    property int targetDurationMinutes: Math.min(120, Math.max(1, studio.loadInt("quickCut/targetDurationMinutes", 4)))
     property string outputResolution: studio.loadString("quickCut/resolution", "Source quality")
     property string outputName: studio.loadString("quickCut/outputName", "QuickCut_Montage")
     property var preflight: null
@@ -73,6 +75,8 @@ Item {
     function requestObject() {
         return {
             assetIds: sourceIds(),
+            mode: generationMode,
+            targetDurationSeconds: targetDurationMinutes * 60,
             minimumCutSeconds: minimumCutSeconds,
             maximumCutSeconds: maximumCutSeconds,
             resolution: outputResolution,
@@ -264,11 +268,13 @@ Item {
                         Text { text: "CUT LENGTH"; color: "#858585"; font.pixelSize: root.p(9); font.bold: true }
                         Text { text: minimumCutSeconds + "–" + maximumCutSeconds + " sec"; color: "#EEEEEE"; font.pixelSize: root.p(12); font.bold: true }
                         Text { text: "SOURCE USE"; color: "#858585"; font.pixelSize: root.p(9); font.bold: true }
-                        Text { text: "ALL FOOTAGE"; color: "#EEEEEE"; font.pixelSize: root.p(12); font.bold: true }
+                        Text { text: generationMode === "target_duration" ? "UP TO " + formatDuration(targetDurationMinutes * 60) : "ALL FOOTAGE"; color: "#EEEEEE"; font.pixelSize: root.p(12); font.bold: true }
                     }
                     Item { Layout.fillHeight: true }
                     Text {
-                        text: "Quick-Cut divides every selected source into non-overlapping short sections, shuffles them into one sequence, and writes ONE silent MP4. No tiny intermediate videos or extra thumbnails are created."
+                        text: generationMode === "target_duration"
+                            ? "Quick-Cut samples random, non-overlapping sections from the selected Visualizers and Chops, up to your target length. Some sources may contribute multiple sections and some may not be used. No footage is repeated."
+                            : "Quick-Cut divides every selected source into non-overlapping short sections, shuffles them into one sequence, and writes ONE silent MP4. All selected footage is used once."
                         color: "#909090"
                         font.pixelSize: root.p(10)
                         wrapMode: Text.WordWrap
@@ -287,12 +293,63 @@ Item {
                     anchors.fill: parent
                     anchors.margins: root.p(18)
                     spacing: root.p(13)
-                    Text { text: "02 / CUT SETTINGS"; color: root.accentPrimary; font.pixelSize: root.p(12); font.bold: true; font.letterSpacing: 0.6 }
+                    Text { text: "02 / GENERATION SETTINGS"; color: root.accentPrimary; font.pixelSize: root.p(12); font.bold: true; font.letterSpacing: 0.6 }
 
                     ColumnLayout {
                         Layout.fillWidth: true
                         spacing: root.p(5)
-                        Text { text: "RANDOM CUT DURATION"; color: "#AAAAAA"; font.pixelSize: root.p(9); font.bold: true }
+                        Text { text: "GENERATION MODE"; color: "#AAAAAA"; font.pixelSize: root.p(9); font.bold: true }
+                        ComboBox {
+                            id: generationModeCombo
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: root.p(42)
+                            model: ["Target duration sampler", "Full footage (advanced)"]
+                            currentIndex: root.generationMode === "full_footage" ? 1 : 0
+                            palette.text: "#FFFFFF"
+                            background: Rectangle { color: "#000000"; border.color: generationModeCombo.hovered ? root.accentSecondary : "#444444" }
+                            onActivated: {
+                                root.generationMode = currentIndex === 1 ? "full_footage" : "target_duration"
+                                studio.saveString("quickCut/generationMode", root.generationMode)
+                            }
+                            ToolTip.visible: hovered
+                            ToolTip.text: "The sampler is the recommended mode. Full footage keeps the previous workflow and uses every selected source section."
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: root.p(5)
+                        visible: root.generationMode === "target_duration"
+                        Text { text: "TARGET DURATION"; color: "#AAAAAA"; font.pixelSize: root.p(9); font.bold: true }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text { text: "Maximum reel length"; color: "#B5B5B5"; font.pixelSize: root.p(10) }
+                            Item { Layout.fillWidth: true }
+                            SpinBox {
+                                id: targetDurationSpin
+                                from: 1; to: 120
+                                value: root.targetDurationMinutes
+                                editable: true
+                                Layout.preferredWidth: root.p(130)
+                                Layout.preferredHeight: root.p(40)
+                                textFromValue: function(value, locale) { return value + " min" }
+                                valueFromText: function(text, locale) { return Number(text.replace(/[^0-9]/g, "")) }
+                                onValueChanged: {
+                                    root.targetDurationMinutes = value
+                                    studio.saveInt("quickCut/targetDurationMinutes", value)
+                                }
+                                palette.text: "#FFFFFF"
+                                background: Rectangle { color: "#000000"; border.color: targetDurationSpin.activeFocus ? root.accentPrimary : "#444444" }
+                                ToolTip.visible: hovered
+                                ToolTip.text: "The montage will fill up to this duration. If the selected sources contain less unique footage, the output will be shorter."
+                            }
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: root.p(5)
+                        Text { text: "RANDOM SECTION LENGTH"; color: "#AAAAAA"; font.pixelSize: root.p(9); font.bold: true }
                         RowLayout {
                             Layout.fillWidth: true
                             Text { text: "Minimum"; color: "#B5B5B5"; font.pixelSize: root.p(10) }
@@ -339,7 +396,12 @@ Item {
                                 ToolTip.text: "Longest randomized section. The default is five seconds."
                             }
                         }
-                        Text { text: "Each selected source is covered from beginning to end. Its sections are shuffled and interleaved with other sources."; color: "#858585"; font.pixelSize: root.p(9); wrapMode: Text.WordWrap; Layout.fillWidth: true }
+                        Text {
+                            text: root.generationMode === "target_duration"
+                                ? "Random sections are sampled without overlapping or repeating source time. The final section is trimmed to fit the target."
+                                : "Every selected source is partitioned into non-overlapping sections and used once."
+                            color: "#858585"; font.pixelSize: root.p(9); wrapMode: Text.WordWrap; Layout.fillWidth: true
+                        }
                     }
 
                     ColumnLayout {
@@ -433,11 +495,13 @@ Item {
                 Layout.fillWidth: true
                 columns: 2
                 rowSpacing: root.p(7)
-                Text { text: "Source videos"; color: "#888888"; font.pixelSize: root.p(10) }
-                Text { text: preflight ? Number(preflight.sourceCount).toLocaleString() : "—"; color: "#FFFFFF"; font.pixelSize: root.p(10); font.bold: true }
-                Text { text: "Total footage / output duration"; color: "#888888"; font.pixelSize: root.p(10) }
-                Text { text: preflight ? root.formatDuration(preflight.totalDurationSeconds) : "—"; color: "#FFFFFF"; font.pixelSize: root.p(10); font.bold: true }
-                Text { text: "Randomized cuts"; color: "#888888"; font.pixelSize: root.p(10) }
+                Text { text: "Generation mode"; color: "#888888"; font.pixelSize: root.p(10) }
+                Text { text: preflight ? preflight.modeLabel : "—"; color: "#FFFFFF"; font.pixelSize: root.p(10); font.bold: true }
+                Text { text: "Selected / contributing sources"; color: "#888888"; font.pixelSize: root.p(10) }
+                Text { text: preflight ? preflight.sourceCount + " selected / " + preflight.usedSourceCount + " used" : "—"; color: "#FFFFFF"; font.pixelSize: root.p(10); font.bold: true }
+                Text { text: preflight && preflight.mode === "target_duration" ? "Requested / actual duration" : "Total footage / output duration"; color: "#888888"; font.pixelSize: root.p(10) }
+                Text { text: preflight ? (preflight.mode === "target_duration" ? root.formatDuration(preflight.targetDurationSeconds) + " / " + root.formatDuration(preflight.actualDurationSeconds) : root.formatDuration(preflight.totalDurationSeconds)) : "—"; color: "#FFFFFF"; font.pixelSize: root.p(10); font.bold: true }
+                Text { text: "Unique sections"; color: "#888888"; font.pixelSize: root.p(10) }
                 Text { text: preflight ? Number(preflight.segmentCount).toLocaleString() : "—"; color: "#FFFFFF"; font.pixelSize: root.p(10); font.bold: true }
                 Text { text: "Cut range"; color: "#888888"; font.pixelSize: root.p(10) }
                 Text { text: preflight ? preflight.minimumCutSeconds + "–" + preflight.maximumCutSeconds + " sec" : "—"; color: "#FFFFFF"; font.pixelSize: root.p(10); font.bold: true }
@@ -465,7 +529,9 @@ Item {
                 }
             }
             Text {
-                text: "All selected source footage is used once. The sections are reordered into one silent MP4. No individual clip files are created."
+                text: preflight && preflight.mode === "target_duration"
+                    ? "The plan uses unique source time ranges only. It will never exceed the requested duration or repeat footage. If the pool is too short, the output will be shorter."
+                    : "All selected source footage is used once. The sections are reordered into one silent MP4. No individual clip files are created."
                 color: "#999999"; font.pixelSize: root.p(9); wrapMode: Text.WordWrap; Layout.fillWidth: true
             }
             RowLayout {
@@ -629,7 +695,10 @@ Item {
             if (result.status === "completed") {
                 resultDialog.resultColor = "#8CFF60"
                 resultDialog.resultHeading = "QUICK-CUT COMPLETE"
-                resultDialog.resultBody = result.outputFileName + "\n" + Number(result.segmentCount || 0).toLocaleString() + " randomized cuts · " + root.formatDuration(result.durationSeconds) + "\n" + result.resolution + "\n\n" + (result.outputPath || "")
+                const modeLine = result.mode === "target_duration"
+                    ? "Target " + root.formatDuration(result.targetDurationSeconds) + " · actual " + root.formatDuration(result.durationSeconds)
+                    : "Full footage · " + root.formatDuration(result.durationSeconds)
+                resultDialog.resultBody = result.outputFileName + "\n" + Number(result.segmentCount || 0).toLocaleString() + " randomized cuts · " + modeLine + "\n" + Number(result.usedSourceCount || 0).toLocaleString() + " contributing source(s) · " + result.resolution + "\n\n" + (result.outputPath || "")
                 studio.scanVideos()
             } else if (result.status === "cancelled") {
                 resultDialog.resultColor = "#FCE92B"

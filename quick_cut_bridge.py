@@ -166,9 +166,18 @@ class QuickCutBridge(QObject):
         self._detail = f"Starting FFmpeg · {plan['segmentCount']:,} randomized cuts planned"
         self._log_text = ""
         self._result = {}
-        self._append_log(f"Sources: {plan['sourceCount']:,} Visualizer videos")
         self._append_log(
-            f"Plan: {plan['segmentCount']:,} cuts · {self._format_time(plan['totalDurationSeconds'])} · "
+            f"Sources: {plan['sourceCount']:,} selected · {plan.get('usedSourceCount', plan['sourceCount']):,} contributing"
+        )
+        if plan.get("mode") == "target_duration":
+            self._append_log(
+                f"Target: {self._format_time(plan.get('targetDurationSeconds', 0))} · "
+                f"actual: {self._format_time(plan['totalDurationSeconds'])}"
+            )
+        else:
+            self._append_log(f"Mode: full footage · {self._format_time(plan['totalDurationSeconds'])}")
+        self._append_log(
+            f"Plan: {plan['segmentCount']:,} unique cuts · {self._format_time(plan['totalDurationSeconds'])} · "
             f"{plan['outputWidth']}×{plan['outputHeight']} · {plan['outputFps']} FPS · audio removed"
         )
         self._append_log(f"Destination: {plan['outputPath']}")
@@ -335,6 +344,9 @@ class QuickCutBridge(QObject):
             "outputFolder": str(output.parent) if completed else str(plan.get("outputFolder") or ""),
             "outputFileName": output.name if completed else "",
             "sourceCount": int(plan.get("sourceCount") or 0),
+            "usedSourceCount": int(plan.get("usedSourceCount") or plan.get("sourceCount") or 0),
+            "mode": str(plan.get("mode") or "full_footage"),
+            "targetDurationSeconds": int(plan.get("targetDurationSeconds") or 0),
             "segmentCount": int(plan.get("segmentCount") or 0),
             "durationSeconds": float(plan.get("totalDurationSeconds") or 0.0),
             "resolution": f"{plan.get('outputWidth', 0)}×{plan.get('outputHeight', 0)}",
