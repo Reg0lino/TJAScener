@@ -406,26 +406,64 @@ def scan_video_rows(
     progress: Callable[[int, int, str], None] | None = None,
     thumbnail_progress: Callable[[int, int, str], None] | None = None,
 ) -> list[dict]:
-    """Index local video assets and generate missing 16:9 previews in the background."""
+    """Index local assets and reuse existing thumbnails wherever possible."""
     root = Path(library_root).expanduser().resolve()
     index = VideoLibraryIndex(root)
-    assets = index.scan(progress=progress)
+    assets = index.scan(
+        progress=(lambda current, total, name: progress(current, total, "Indexing metadata|" + name))
+        if progress else None
+    )
     rows: list[dict] = []
-    total = len(assets)
     visible_assets = [asset for asset in assets if _video_tab_type(asset) is not None]
     total_visible = len(visible_assets)
     for number, asset in enumerate(visible_assets, start=1):
         thumbnail = asset.thumbnail_path
         if thumbnail is None:
+            if thumbnail_progress:
+                thumbnail_progress(number, total_visible, "Generating missing thumbnail|" + asset.path.name)
             try:
                 thumbnail = make_thumbnail(root, asset.relative_path, asset.duration_seconds)
             except Exception:
                 thumbnail = None
+        elif thumbnail_progress:
+            thumbnail_progress(number, total_visible, "Reusing cached thumbnail|" + asset.path.name)
         row = video_asset_to_row(asset, thumbnail)
         if row is not None:
             rows.append(row)
-        if thumbnail_progress:
-            thumbnail_progress(number, total_visible, asset.path.name)
+    rows.sort(key=lambda row: (row["collection"].casefold(), row["title"].casefold(), row["relativePath"].casefold()))
+    return rows
+
+
+def refresh_video_rows_for_paths(
+    library_root: Path | str,
+    relative_paths: list[str] | tuple[str, ...],
+    progress: Callable[[int, int, str], None] | None = None,
+) -> list[dict]:
+    """Refresh only named assets, reusing their current SQLite and thumbnail cache."""
+    root = Path(library_root).expanduser().resolve()
+    index = VideoLibraryIndex(root)
+    cached_rows = index.get_all_cached()
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in relative_paths or []:
+        relative = str(raw or "").replace("\\", "/").strip(" /")
+        candidate = (root / Path(relative)).resolve()
+        if not relative or root not in candidate.parents or not candidate.is_file():
+            raise ValueError(f"Renamed video is missing or outside VideoLibrary: {raw}")
+        key = relative.casefold()
+        if key not in seen:
+            seen.add(key)
+            normalized.append(relative)
+    rows: list[dict] = []
+    total = len(normalized)
+    for number, relative in enumerate(normalized, start=1):
+        path = root / Path(relative)
+        asset = index.build_asset(path, cached_rows=cached_rows)
+        row = video_asset_to_row(asset)
+        if row is not None:
+            rows.append(row)
+        if progress:
+            progress(number, total, "Refreshing renamed asset|" + path.name)
     rows.sort(key=lambda row: (row["collection"].casefold(), row["title"].casefold(), row["relativePath"].casefold()))
     return rows
 
@@ -449,10 +487,11 @@ def scan_video_collection_rows(
         key=lambda path: str(path).casefold(),
     )
     index = VideoLibraryIndex(root)
+    cached_rows = index.get_all_cached()
     rows: list[dict] = []
     total = len(paths)
     for number, path in enumerate(paths, start=1):
-        asset = index.build_asset(path)
+        asset = index.build_asset(path, cached_rows=cached_rows)
         thumbnail = asset.thumbnail_path
         if thumbnail is None:
             try:

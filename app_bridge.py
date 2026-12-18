@@ -5,12 +5,13 @@ import json
 import uuid
 from pathlib import Path
 from threading import Event
+from time import monotonic
 
 from PySide6.QtCore import QObject, Property, QProcess, QSettings, QThreadPool, QRunnable, QStandardPaths, QTimer, Signal, Slot
 from PySide6.QtWidgets import QFileDialog
 from quiet_processes import configure_qprocess_no_console
 
-from studio_data import scan_song_rows, scan_video_rows, scan_video_collection_rows, validated_video_relative_paths, probe_audio_duration_seconds
+from studio_data import scan_song_rows, scan_video_rows, scan_video_collection_rows, refresh_video_rows_for_paths, validated_video_relative_paths, probe_audio_duration_seconds
 from scene_presets import scene_presets_json
 from video_library import VideoLibraryIndex
 from video_asset_rename import (
@@ -48,8 +49,17 @@ class ScanWorker(QRunnable):
 
     def run(self) -> None:
         try:
+            last_emit = 0.0
+            last_stage = ""
+
             def report(current: int, total: int, name: str) -> None:
-                self.signals.progress.emit(self.kind, current, total, name)
+                nonlocal last_emit, last_stage
+                stage = str(name).split("|", 1)[0]
+                now = monotonic()
+                if stage != last_stage or now - last_emit >= 0.12 or (total > 0 and current >= total):
+                    self.signals.progress.emit(self.kind, current, total, name)
+                    last_emit = now
+                    last_stage = stage
 
             result = self.task(report)
             self.signals.completed.emit(self.kind, result)
@@ -86,6 +96,9 @@ class StudioBridge(QObject):
     videoChopLogChanged = Signal()
     videoChopStateChanged = Signal()
     videoChopCompleted = Signal(str)
+    videoAssetRenameCompleted = Signal(str)
+    videoAssetRenameFailed = Signal(str)
+    batchOperationChanged = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -107,6 +120,14 @@ class StudioBridge(QObject):
         self._tja_edit_running = False
         self._pending_tja_edit: dict = {}
         self._video_scanning = False
+        self._asset_rename_running = False
+        self._batch_operation_active = False
+        self._batch_operation_title = ""
+        self._batch_operation_stage = ""
+        self._batch_operation_detail = ""
+        self._batch_operation_current = 0
+        self._batch_operation_total = 0
+        self._batch_operation_percent = -1
         self._export_running = False
         self._export_cancel_event: Event | None = None
         self._pending_exports: dict[str, PreparedExport] = {}
@@ -191,6 +212,34 @@ class StudioBridge(QObject):
     @Property(str, notify=statusMessageChanged)
     def statusMessage(self) -> str:
         return self._status_message
+
+    @Property(bool, notify=batchOperationChanged)
+    def batchOperationActive(self) -> bool:
+        return self._batch_operation_active
+
+    @Property(str, notify=batchOperationChanged)
+    def batchOperationTitle(self) -> str:
+        return self._batch_operation_title
+
+    @Property(str, notify=batchOperationChanged)
+    def batchOperationStage(self) -> str:
+        return self._batch_operation_stage
+
+    @Property(str, notify=batchOperationChanged)
+    def batchOperationDetail(self) -> str:
+        return self._batch_operation_detail
+
+    @Property(int, notify=batchOperationChanged)
+    def batchOperationCurrent(self) -> int:
+        return self._batch_operation_current
+
+    @Property(int, notify=batchOperationChanged)
+    def batchOperationTotal(self) -> int:
+        return self._batch_operation_total
+
+    @Property(int, notify=batchOperationChanged)
+    def batchOperationPercent(self) -> int:
+        return self._batch_operation_percent
 
     @Property(str, notify=pathsChanged)
     def songsRoot(self) -> str:
@@ -292,6 +341,32 @@ class StudioBridge(QObject):
     def _set_status(self, message: str) -> None:
         self._status_message = message
         self.statusMessageChanged.emit()
+
+    def _begin_batch_operation(self, title: str, stage: str = "Preparing") -> None:
+        self._batch_operation_active = True
+        self._batch_operation_title = str(title)
+        self._batch_operation_stage = str(stage)
+        self._batch_operation_detail = ""
+        self._batch_operation_current = 0
+        self._batch_operation_total = 0
+        self._batch_operation_percent = -1
+        self.batchOperationChanged.emit()
+
+    def _update_batch_operation(self, stage: str, current: int, total: int, detail: str = "") -> None:
+        self._batch_operation_stage = str(stage or self._batch_operation_stage)
+        self._batch_operation_current = max(0, int(current))
+        self._batch_operation_total = max(0, int(total))
+        self._batch_operation_detail = str(detail or "")
+        self._batch_operation_percent = (
+            max(0, min(100, int(self._batch_operation_current * 100 / self._batch_operation_total)))
+            if self._batch_operation_total > 0 else -1
+        )
+        self.batchOperationChanged.emit()
+
+    def _finish_batch_operation(self) -> None:
+        self._batch_operation_active = False
+        self._batch_operation_percent = 100
+        self.batchOperationChanged.emit()
 
     @Slot(str, str, result=str)
     def loadString(self, key: str, default_value: str = "") -> str:
@@ -517,9 +592,16 @@ class StudioBridge(QObject):
     def _worker_progress(self, kind: str, current: int, total: int, name: str) -> None:
         if kind == "songs":
             self.songScanProgress.emit(current, total, name)
-        elif kind in {"videos", "chop_index"}:
+        elif kind in {"videos", "asset_rename"}:
+            stage, separator, detail = str(name).partition("|")
+            if not separator:
+                stage, detail = ("Indexing video metadata" if kind == "videos" else "Renaming assets"), str(name)
+            self._update_batch_operation(stage, current, total, detail)
+            if kind == "videos":
+                self.videoScanProgress.emit(current, total, detail)
+        elif kind == "chop_index":
             self.videoScanProgress.emit(current, total, name)
-            if kind == "chop_index" and self._chop_running:
+            if self._chop_running:
                 fraction = (current / total) if total > 0 else 1.0
                 self._chop_percent = 97 + int(max(0.0, min(1.0, fraction)) * 2)
                 self._chop_detail = f"Indexing new collection · thumbnails {current:,} / {total:,}"
@@ -536,8 +618,14 @@ class StudioBridge(QObject):
             self.scanFailed.emit(f"Song scan failed: {message}")
         elif kind == "videos":
             self._video_scanning = False
+            self._finish_batch_operation()
             self._set_status(f"Video scan failed: {message}")
             self.scanFailed.emit(f"Video scan failed: {message}")
+        elif kind == "asset_rename":
+            self._asset_rename_running = False
+            self._finish_batch_operation()
+            self._set_status(f"Video asset rename failed: {message}")
+            self.videoAssetRenameFailed.emit(message)
         elif kind == "export_prepare":
             self._export_running = False
             cancel_event = self._export_cancel_event
@@ -563,7 +651,48 @@ class StudioBridge(QObject):
     @Slot(str, object)
     def _worker_completed(self, kind: str, result) -> None:
         self._workers.pop(kind, None)
-        if kind == "songs":
+        if kind == "asset_rename":
+            self._asset_rename_running = False
+            payload = dict(result or {})
+            rename_result = dict(payload.get("result") or {})
+            mapping = list(rename_result.get("mapping") or [])
+            old_paths = {str(item.get("oldPath", "")) for item in mapping}
+            updated_rows = [dict(row) for row in (payload.get("rows") or [])]
+            retained_rows = [
+                dict(row) for row in self._video_rows_cache
+                if str(row.get("assetId", "")) not in old_paths
+            ]
+            self._video_rows_cache = retained_rows + updated_rows
+            self._video_rows_cache.sort(key=lambda row: (
+                str(row.get("collection", "")).casefold(),
+                str(row.get("title", "")).casefold(),
+                str(row.get("relativePath", "")).casefold(),
+            ))
+            try:
+                self._favorites._data = self._favorites._read()
+                self.favoritesChanged.emit()
+            except Exception as exc:
+                rename_result.setdefault("warnings", []).append(
+                    f"Files were renamed, but the in-memory favorites list could not be refreshed: {exc}"
+                )
+            try:
+                self._remember_recent_tags(list(payload.get("tags") or []))
+            except Exception:
+                pass
+            self.metadataSaved.emit()
+            self._finish_batch_operation()
+            self._set_status(
+                f"Renamed {rename_result.get('count', 0):,} video asset(s) · "
+                f"{rename_result.get('sourceManifestFilesMoved', 0):,} source manifest(s) preserved · "
+                f"{rename_result.get('tjaFilesUpdated', 0):,} TJA reference(s) updated"
+            )
+            self.videoAssetRenameCompleted.emit(
+                json.dumps(rename_result, ensure_ascii=False, separators=(",", ":"))
+            )
+            self.assetsLoaded.emit(
+                json.dumps(self._video_rows_cache, ensure_ascii=False, separators=(",", ":"))
+            )
+        elif kind == "songs":
             self._song_scanning = False
             rows, stats = result
             self._song_rows_cache = self._merge_song_local_metadata([dict(row) for row in rows])
@@ -613,6 +742,7 @@ class StudioBridge(QObject):
                 self._queue_song_index_sync(False)
         elif kind == "videos":
             self._video_scanning = False
+            self._finish_batch_operation()
             self._video_rows_cache = [dict(row) for row in result]
             self.assetsLoaded.emit(json.dumps(self._video_rows_cache, ensure_ascii=False, separators=(",", ":")))
             missing_thumbnails = sum(1 for row in result if not row.get("thumbnail"))
@@ -692,19 +822,20 @@ class StudioBridge(QObject):
 
     @Slot()
     def scanVideos(self) -> None:
-        if self._video_scanning:
-            self._set_status("Video scan is already running")
+        if self._video_scanning or self._asset_rename_running:
+            self._set_status("Video library scan is already running or a rename is in progress")
             return
         if not self.videosConfigured:
             self._set_status("Choose a valid VideoLibrary folder in Settings first")
             return
         self._video_scanning = True
-        self._set_status("Indexing videos and preparing 16:9 thumbnails…")
+        self._begin_batch_operation("VIDEO LIBRARY INDEX", "Indexing metadata")
+
         def scan_task(progress):
             return scan_video_rows(
                 self._video_root,
-                progress,
-                lambda current, total, name: progress(current, total, "Thumbnail · " + name),
+                lambda current, total, name: progress(current, total, name),
+                lambda current, total, name: progress(current, total, name),
             )
 
         worker = ScanWorker("videos", scan_task)
@@ -810,49 +941,57 @@ class StudioBridge(QObject):
         """Return a reviewable rename plan without changing any files."""
         if not self.videosConfigured:
             return json.dumps({"ok": False, "error": "VideoLibrary folder is not configured"})
-        if self._video_scanning or self._chop_running or self._export_running or self._tja_edit_running:
-            return json.dumps({"ok": False, "error": "Wait for active scanning, chopping, export, or TJA editing to finish."})
+        if self._video_scanning or self._asset_rename_running or self._chop_running or self._export_running or self._tja_edit_running:
+            return json.dumps({"ok": False, "error": "Wait for active Studio operations to finish."})
         try:
             plan = build_video_asset_rename_plan(self._video_root, list(relative_paths or []), new_name)
             token = uuid.uuid4().hex
             self._pending_asset_renames[token] = plan
-            # Keep abandoned review plans bounded during a long Studio session.
             while len(self._pending_asset_renames) > 12:
                 self._pending_asset_renames.pop(next(iter(self._pending_asset_renames)))
             return json.dumps(plan.to_preview(token), ensure_ascii=False, separators=(",", ":"))
         except Exception as exc:
             return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, separators=(",", ":"))
 
+
     @Slot(str, str, str, result=str)
     def applyVideoAssetRename(self, token: str, tags_csv: str, tag_mode: str) -> str:
-        """Apply a reviewed rename, preserve cached thumbnails, and refresh the library."""
-        if self._video_scanning or self._chop_running or self._export_running or self._tja_edit_running:
+        """Start a background rename; the completion signal carries its final result."""
+        if self._video_scanning or self._asset_rename_running or self._chop_running or self._export_running or self._tja_edit_running:
             return json.dumps({"ok": False, "error": "Wait for active Studio operations to finish."})
         plan = self._pending_asset_renames.pop(str(token or ""), None)
         if plan is None:
             return json.dumps({"ok": False, "error": "This rename preview expired. Reopen Edit Metadata and review it again."})
         if Path(plan.library_root).expanduser().resolve() != Path(self._video_root).expanduser().resolve():
             return json.dumps({"ok": False, "error": "The configured VideoLibrary changed after preview. Reopen Edit Metadata and review again."})
-        try:
-            result = apply_video_asset_rename(
+
+        tags_to_apply = list(dict.fromkeys(part.strip() for part in str(tags_csv or "").split(",") if part.strip()))
+        songs_root = self._songs_root if self.songsConfigured else None
+        favorites_path = self._favorites.path
+        video_root = self._video_root
+
+        def rename_task(progress):
+            def report(stage, current, total, detail):
+                progress(current, total, f"{stage}|{detail}")
+
+            rename_result = apply_video_asset_rename(
                 plan,
-                songs_root=self._songs_root if self.songsConfigured else None,
-                favorites_path=self._favorites.path,
+                songs_root=songs_root,
+                favorites_path=favorites_path,
+                progress=report,
             )
-            warnings = list(result.get("warnings") or [])
+            warnings = list(rename_result.get("warnings") or [])
             try:
-                index = VideoLibraryIndex(self._video_root)
-                tags_to_apply = list(dict.fromkeys(part.strip() for part in str(tags_csv or "").split(",") if part.strip()))
+                index = VideoLibraryIndex(video_root)
+                cached = index.get_all_cached()
+                updates = []
                 for item in plan.items:
-                    relative_path = item.new_relative_path
-                    row = index.get_cached(relative_path)
-                    existing: list[str] = []
-                    if row:
-                        try:
-                            parsed = json.loads(row["tags_json"] or "[]")
-                            existing = [str(tag) for tag in parsed if isinstance(tag, str)] if isinstance(parsed, list) else []
-                        except (TypeError, ValueError):
-                            existing = []
+                    row = cached.get(item.new_relative_path) or {}
+                    try:
+                        parsed = json.loads(row.get("tags_json") or "[]")
+                        existing = [str(tag) for tag in parsed if isinstance(tag, str)] if isinstance(parsed, list) else []
+                    except (TypeError, ValueError):
+                        existing = []
                     if tag_mode == "Replace tags":
                         updated = tags_to_apply
                     elif tag_mode == "Remove tags":
@@ -865,29 +1004,23 @@ class StudioBridge(QObject):
                             if tag.casefold() not in seen:
                                 updated.append(tag)
                                 seen.add(tag.casefold())
-                    index.save_tags(relative_path, updated)
-                self._remember_recent_tags(tags_to_apply)
+                    updates.append((item.new_relative_path, updated))
+                index.save_tags_bulk(updates)
             except Exception as exc:
                 warnings.append(f"Files were renamed, but selected tags could not be updated: {exc}")
-            try:
-                self._favorites._data = self._favorites._read()
-                self.favoritesChanged.emit()
-            except Exception as exc:
-                warnings.append(f"Files were renamed, but the in-memory favorites list could not be refreshed: {exc}")
-
-            result["warnings"] = warnings
-            result["ok"] = True
-            self.metadataSaved.emit()
-            self._set_status(
-                f"Renamed {len(plan.items):,} {plan.category_root} asset(s) · existing thumbnail cache preserved · "
-                f"{result.get('tjaFilesUpdated', 0):,} TJA reference(s) updated"
+            rename_result["warnings"] = warnings
+            rows = refresh_video_rows_for_paths(
+                video_root,
+                [item.new_relative_path for item in plan.items],
+                progress=lambda current, total, detail: progress(current, total, "Refreshing renamed assets|" + detail),
             )
-            if not self._video_scanning:
-                self.scanVideos()
-            return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-        except Exception as exc:
-            self._set_status(f"Video asset rename failed: {exc}")
-            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, separators=(",", ":"))
+            return {"result": rename_result, "rows": rows, "tags": tags_to_apply}
+
+        self._asset_rename_running = True
+        self._begin_batch_operation("RENAMING VIDEO ASSETS", "Preparing rename")
+        self._set_status(f"Renaming {len(plan.items):,} video asset(s) in the background…")
+        self._start_worker(ScanWorker("asset_rename", rename_task))
+        return json.dumps({"ok": True, "started": True, "count": len(plan.items)}, separators=(",", ":"))
 
     @Slot("QVariantList", str, str, str)
     def saveAssetMetadata(self, relative_paths, display_name: str, tags_csv: str, tag_mode: str) -> None:

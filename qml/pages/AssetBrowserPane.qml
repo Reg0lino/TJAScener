@@ -81,6 +81,7 @@ Item {
                 ToolTip.visible: hovered
                 ToolTip.text: "Rescan VideoLibrary"
                 onClicked: studio.scanVideos()
+                enabled: !studio.batchOperationActive
                 background: Rectangle { radius: 0; color: parent.hovered ? "#08131C" : "#000000"; border.color: parent.hovered ? "#40A7FF" : "#234157" }
                 contentItem: Text { text: parent.text; color: root.accentSecondary; font.pixelSize: 15 * root.s; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
             }
@@ -294,7 +295,7 @@ Item {
             Item { Layout.fillWidth: true }
             Button {
                 text: "Edit metadata"
-                enabled: app.selectedIdsForType(app.currentAssetType()).length > 0 && app.currentAssetTab !== "Scenes"
+                enabled: app.selectedIdsForType(app.currentAssetType()).length > 0 && app.currentAssetTab !== "Scenes" && !studio.batchOperationActive
                 onClicked: app.openAssetMetadataEditor()
                 padding: 2 * root.s
                 leftPadding: 8 * root.s

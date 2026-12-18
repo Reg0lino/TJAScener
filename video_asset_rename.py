@@ -15,7 +15,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from video_library import VideoLibraryIndex, discover_video_files
 from tja_metadata_engine import COURSE_RE, _decode_tja, _encode_tja, _line_body
@@ -262,31 +262,47 @@ def _replace_manifest_value(value: Any, mapping: dict[str, str], absolute_mappin
     return value, False
 
 
-def _update_manifests(root: Path, mapping: dict[str, str], absolute_mapping: dict[str, str]) -> tuple[int, list[str]]:
+def _update_manifests(
+    root: Path,
+    mapping: dict[str, str],
+    absolute_mapping: dict[str, str],
+    progress: Callable[[int, int, str], None] | None = None,
+) -> tuple[int, list[str]]:
     updated = 0
     warnings: list[str] = []
     metadata = root / "Metadata"
-    for path in root.rglob("*"):
-        if not path.is_file() or metadata in path.parents:
-            continue
-        suffix = path.suffix.casefold()
-        if suffix not in {".json", ".csv"}:
-            continue
+    if progress:
+        progress(0, 0, "Searching VideoLibrary manifests")
+    paths = [
+        path for path in root.rglob("*")
+        if path.is_file() and metadata not in path.parents and path.suffix.casefold() in {".json", ".csv"}
+    ]
+    total = len(paths)
+    if progress:
+        progress(0, total, "Locating collection manifests")
+    for number, path in enumerate(paths, start=1):
         try:
             original = path.read_bytes()
+            suffix = path.suffix.casefold()
             if suffix == ".json":
                 try:
                     payload = json.loads(original.decode("utf-8-sig"))
                 except (UnicodeDecodeError, json.JSONDecodeError):
+                    if progress:
+                        progress(number, total, path.relative_to(root).as_posix())
                     continue
                 rewritten, changed = _replace_manifest_value(payload, mapping, absolute_mapping)
                 if not changed:
+                    if progress:
+                        progress(number, total, path.relative_to(root).as_posix())
                     continue
                 content = (json.dumps(rewritten, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
             else:
                 try:
                     text = original.decode("utf-8-sig")
                 except UnicodeDecodeError:
+                    if progress:
+                        progress(number, total, path.relative_to(root).as_posix())
                     continue
                 updated_text = text
                 for old, new in mapping.items():
@@ -295,12 +311,16 @@ def _update_manifests(root: Path, mapping: dict[str, str], absolute_mapping: dic
                     updated_text = updated_text.replace(old, new)
                     updated_text = updated_text.replace(old.replace("/", "\\"), new.replace("/", "\\"))
                 if updated_text == text:
+                    if progress:
+                        progress(number, total, path.relative_to(root).as_posix())
                     continue
                 content = updated_text.encode("utf-8")
             _atomic_write(path, content)
             updated += 1
         except OSError as exc:
             warnings.append(f"Could not update manifest {path.relative_to(root).as_posix()}: {exc}")
+        if progress:
+            progress(number, total, path.relative_to(root).as_posix())
     return updated, warnings
 
 
@@ -309,6 +329,7 @@ def _rewrite_tja_assignments(
     video_root: Path,
     mapping: dict[str, str],
     absolute_mapping: dict[str, str],
+    progress: Callable[[int, int, str], None] | None = None,
 ) -> tuple[int, list[str]]:
     if not songs_root:
         return 0, []
@@ -316,17 +337,15 @@ def _rewrite_tja_assignments(
     if not songs.is_dir():
         return 0, [f"Songs folder is unavailable; existing BGMOVIE references were not checked: {songs}"]
 
-    # BGMOVIE assignments produced by Studio commonly use bare filenames. Only
-    # rewrite a bare filename when it is unique in the whole VideoLibrary.
+    # Bare BGMOVIE filenames are rewritten only when unique in the whole library.
     filename_targets: dict[str, str] = {}
     ambiguous_names: set[str] = set()
+    if progress:
+        progress(0, 0, "Checking video filename uniqueness")
     video_paths = discover_video_files(video_root)
     counts: dict[str, int] = {}
     for path in video_paths:
         counts[path.name.casefold()] = counts.get(path.name.casefold(), 0) + 1
-    # The selected source files have already moved by the time TJA references are
-    # rewritten. Add their old basenames back into the count to assess uniqueness
-    # against the pre-rename library rather than the post-rename tree.
     selected_counts: dict[str, int] = {}
     for old in mapping:
         old_name = Path(old).name.casefold()
@@ -343,60 +362,67 @@ def _rewrite_tja_assignments(
     normalized_absolute = {old.replace("\\", "/").casefold(): new for old, new in absolute_mapping.items()}
     updated_count = 0
     warnings: list[str] = []
+    if progress:
+        progress(0, 0, "Finding TJA charts")
+    tja_paths = [path for path in songs.rglob("*") if path.is_file() and path.suffix.casefold() == ".tja"]
+    total = len(tja_paths)
+    if progress:
+        progress(0, total, "Searching song charts")
 
-    for tja_path in (path for path in songs.rglob("*") if path.is_file() and path.suffix.casefold() == ".tja"):
+    for number, tja_path in enumerate(tja_paths, start=1):
         try:
             original = tja_path.read_bytes()
             text, encoding, bom = _decode_tja(original)
         except Exception as exc:
             warnings.append(f"Could not read TJA {tja_path}: {exc}")
+            if progress:
+                progress(number, total, tja_path.name)
             continue
         lines = text.splitlines(keepends=True)
         course_index = next((i for i, line in enumerate(lines) if COURSE_RE.match(_line_body(line))), None)
-        if course_index is None:
-            continue
-        changed = False
-        for index in range(course_index):
-            line = lines[index]
-            body = _line_body(line)
-            newline = line[len(body):]
-            comment_at = body.find("//")
-            header_part = body[:comment_at] if comment_at >= 0 else body
-            comment = body[comment_at:] if comment_at >= 0 else ""
-            match = _BGMOVIE_RE.match(header_part)
-            if not match:
-                continue
-            raw_value = match.group(2)
-            value = raw_value.strip().strip('"')
-            normalized = value.replace("\\", "/").casefold()
-            new_value = normalized_mapping.get(normalized)
-            if new_value is None:
-                new_value = normalized_absolute.get(normalized)
-            if new_value is None and "/" not in value and "\\" not in value:
-                new_value = filename_targets.get(value.casefold())
-            if new_value is None:
-                continue
-            if "\\" in value and "/" not in value:
-                new_value = new_value.replace("/", "\\")
-            leading = raw_value[:len(raw_value) - len(raw_value.lstrip())]
-            trailing = raw_value[len(raw_value.rstrip()):]
-            lines[index] = match.group(1) + leading + new_value + trailing + comment + newline
-            changed = True
-
-        if not changed:
-            continue
-        try:
-            updated_bytes = _encode_tja("".join(lines), encoding, bom)
-            mode = tja_path.stat().st_mode
-            _create_backup(tja_path, original)
-            _atomic_write(tja_path, updated_bytes)
-            try:
-                os.chmod(tja_path, mode)
-            except OSError:
-                pass
-            updated_count += 1
-        except Exception as exc:
-            warnings.append(f"Could not safely update BGMOVIE reference in {tja_path}: {exc}")
+        if course_index is not None:
+            changed = False
+            for index in range(course_index):
+                line = lines[index]
+                body = _line_body(line)
+                newline = line[len(body):]
+                comment_at = body.find("//")
+                header_part = body[:comment_at] if comment_at >= 0 else body
+                comment = body[comment_at:] if comment_at >= 0 else ""
+                match = _BGMOVIE_RE.match(header_part)
+                if not match:
+                    continue
+                raw_value = match.group(2)
+                value = raw_value.strip().strip('"')
+                normalized = value.replace("\\", "/").casefold()
+                new_value = normalized_mapping.get(normalized)
+                if new_value is None:
+                    new_value = normalized_absolute.get(normalized)
+                if new_value is None and "/" not in value and "\\" not in value:
+                    new_value = filename_targets.get(value.casefold())
+                if new_value is None:
+                    continue
+                if "\\" in value and "/" not in value:
+                    new_value = new_value.replace("/", "\\")
+                leading = raw_value[:len(raw_value) - len(raw_value.lstrip())]
+                trailing = raw_value[len(raw_value.rstrip()):]
+                lines[index] = match.group(1) + leading + new_value + trailing + comment + newline
+                changed = True
+            if changed:
+                try:
+                    updated_bytes = _encode_tja("".join(lines), encoding, bom)
+                    mode = tja_path.stat().st_mode
+                    _create_backup(tja_path, original)
+                    _atomic_write(tja_path, updated_bytes)
+                    try:
+                        os.chmod(tja_path, mode)
+                    except OSError:
+                        pass
+                    updated_count += 1
+                except Exception as exc:
+                    warnings.append(f"Could not safely update BGMOVIE reference in {tja_path}: {exc}")
+        if progress:
+            progress(number, total, tja_path.name)
 
     if ambiguous_names:
         names = ", ".join(sorted(ambiguous_names))
@@ -505,23 +531,104 @@ def _append_rename_history(root: Path, plan: VideoAssetRenamePlan) -> None:
     _atomic_write(history_path, (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
 
+def _fully_selected_source_collections(root: Path, plan: VideoAssetRenamePlan) -> set[str]:
+    """Determine whole-collection selections before the video files are moved."""
+    complete: set[str] = set()
+    if not plan.is_bulk:
+        return complete
+    category_dir = root / plan.category_root
+    selected_by_collection: dict[str, set[str]] = {}
+    names: dict[str, str] = {}
+    for item in plan.items:
+        parts = Path(item.old_relative_path).parts
+        if len(parts) < 3:
+            continue
+        key = parts[1].casefold()
+        names[key] = parts[1]
+        selected_by_collection.setdefault(key, set()).add(item.old_relative_path.casefold())
+    for key, selected_paths in selected_by_collection.items():
+        source_dir = category_dir / names[key]
+        all_video_paths = {
+            path.relative_to(root).as_posix().casefold()
+            for path in source_dir.rglob("*")
+            if path.is_file() and path.suffix.casefold() in _VIDEO_EXTENSIONS
+        } if source_dir.is_dir() else set()
+        if all_video_paths and all_video_paths == selected_paths:
+            complete.add(key)
+    return complete
+
+
+def _move_source_manifests(
+    root: Path,
+    plan: VideoAssetRenamePlan,
+    complete_collections: set[str],
+) -> tuple[int, list[str]]:
+    """Preserve source manifests inside the destination when a whole collection moved."""
+    if not plan.is_bulk or not complete_collections:
+        return 0, []
+    category_dir = root / plan.category_root
+    destination_dir = root / Path(plan.items[0].new_relative_path).parent
+    selected_by_collection: dict[str, str] = {}
+    for item in plan.items:
+        parts = Path(item.old_relative_path).parts
+        if len(parts) >= 3 and parts[1].casefold() in complete_collections:
+            selected_by_collection[parts[1].casefold()] = parts[1]
+
+    moved = 0
+    warnings: list[str] = []
+    for collection_key, collection_name in selected_by_collection.items():
+        source_dir = category_dir / collection_name
+        if not source_dir.is_dir():
+            continue
+
+        sidecars = [
+            path for path in source_dir.rglob("*")
+            if path.is_file()
+            and path.suffix.casefold() in {".json", ".csv"}
+            and ("manifest" in path.name.casefold() or path.name.casefold() == "ffmpeg_segments.csv")
+        ]
+        for sidecar in sidecars:
+            relative = sidecar.relative_to(source_dir)
+            target = destination_dir / "Source_Manifests" / collection_name / relative
+            if target.exists():
+                target = target.with_name(f"{target.stem}__{uuid.uuid4().hex[:8]}{target.suffix}")
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(sidecar, target)
+                moved += 1
+            except OSError as exc:
+                warnings.append(f"Could not relocate source manifest {sidecar.relative_to(root).as_posix()}: {exc}")
+
+        # Remove now-empty source folders only; folders containing unselected or
+        # unrelated content are deliberately left untouched.
+        candidates = [source_dir, *[path for path in source_dir.rglob("*") if path.is_dir()]]
+        for folder in sorted(candidates, key=lambda path: len(path.parts), reverse=True):
+            try:
+                folder.rmdir()
+            except OSError:
+                pass
+
+    return moved, warnings
+
+
 def apply_video_asset_rename(
     plan: VideoAssetRenamePlan,
     *,
     songs_root: Path | str | None = None,
     favorites_path: Path | str | None = None,
+    progress: Callable[[str, int, int, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Apply a preflighted rename, preserving cache data and attempting rollback.
+    """Apply a reviewed rename with progress reporting and cache preservation."""
+    def report(stage: str, current: int = 0, total: int = 0, detail: str = "") -> None:
+        if progress:
+            progress(stage, current, total, detail)
 
-    Video files are first moved into a transaction staging directory, then to their
-    final names. If a core file move or SQLite relocation fails, moved files are
-    returned to their original paths. TJA, manifest and favorites sidecars are
-    updated after the core rename and report warnings instead of silently failing.
-    """
     root = Path(plan.library_root).expanduser().resolve()
     if not root.is_dir():
         raise VideoAssetRenameError("VideoLibrary folder is no longer available.")
     source_to_item = {}
+    total_items = len(plan.items)
+    report("Validating rename", 0, 1, "Checking selected files")
     for item in plan.items:
         source = (root / Path(item.old_relative_path)).resolve()
         target = (root / Path(item.new_relative_path)).resolve()
@@ -537,6 +644,9 @@ def apply_video_asset_rename(
         if target.exists() and str(target).casefold() not in source_keys:
             raise VideoAssetRenameError(f"Destination appeared after preview: {item.new_relative_path}")
 
+    report("Checking source manifests", 0, 1, "Checking whether entire source collections are selected")
+    complete_source_collections = _fully_selected_source_collections(root, plan)
+    report("Checking source manifests", 1, 1, "Source collection checks complete")
     metadata_dir = root / "Metadata"
     staging_root = metadata_dir / "RenameStaging"
     staging_dir = staging_root / uuid.uuid4().hex
@@ -545,21 +655,26 @@ def apply_video_asset_rename(
     completed: list[tuple[Path, Path]] = []
     created_dirs: list[Path] = []
     try:
+        report("Staging source files", 0, total_items, "Preparing safe move")
         for index, source in enumerate(source_to_item, start=1):
             temp = staging_dir / f"{index:04d}{source.suffix}"
             os.replace(source, temp)
             staged[source] = temp
-        for source, item in source_to_item.items():
+            report("Staging source files", index, total_items, source.name)
+        report("Moving into destination", 0, total_items, "Creating destination collection")
+        for index, (source, item) in enumerate(source_to_item.items(), start=1):
             target = (root / Path(item.new_relative_path)).resolve()
             if not target.parent.exists():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 created_dirs.append(target.parent)
             os.replace(staged[source], target)
             completed.append((source, target))
+            report("Moving into destination", index, total_items, target.name)
 
+        report("Updating thumbnail index", 0, 1, "Relocating cached asset records")
         _remap_index_rows(root, plan.items)
+        report("Updating thumbnail index", 1, 1, "Existing thumbnail references retained")
     except Exception as exc:
-        # Restore all destinations and any files still in staging to original paths.
         for source, target in reversed(completed):
             try:
                 source.parent.mkdir(parents=True, exist_ok=True)
@@ -573,7 +688,7 @@ def apply_video_asset_rename(
                     os.replace(temp, source)
                 except OSError:
                     pass
-        for folder in sorted(created_dirs, key=lambda p: len(p.parts), reverse=True):
+        for folder in sorted(created_dirs, key=lambda path: len(path.parts), reverse=True):
             try:
                 folder.rmdir()
             except OSError:
@@ -597,9 +712,20 @@ def apply_video_asset_rename(
         str((root / Path(old)).resolve()).replace("\\", "/"): str((root / Path(new)).resolve()).replace("\\", "/")
         for old, new in mapping.items()
     }
-    manifest_count, warnings = _update_manifests(root, mapping, absolute_mapping)
-    tja_count, tja_warnings = _rewrite_tja_assignments(songs_root, root, mapping, absolute_mapping)
+    manifest_count, warnings = _update_manifests(
+        root, mapping, absolute_mapping,
+        progress=lambda current, total, detail: report("Updating manifests", current, total, detail),
+    )
+    report("Preserving source manifests", 0, max(1, len(complete_source_collections)), "Relocating sidecars from fully selected collections")
+    moved_manifest_count, manifest_warnings = _move_source_manifests(root, plan, complete_source_collections)
+    warnings.extend(manifest_warnings)
+    report("Preserving source manifests", max(1, len(complete_source_collections)), max(1, len(complete_source_collections)), f"{moved_manifest_count} source sidecar(s) preserved")
+    tja_count, tja_warnings = _rewrite_tja_assignments(
+        songs_root, root, mapping, absolute_mapping,
+        progress=lambda current, total, detail: report("Checking TJA references", current, total, detail),
+    )
     warnings.extend(tja_warnings)
+    report("Updating favorites and history", 0, 1, "Saving local references")
     try:
         _remap_favorites(favorites_path, mapping)
     except Exception as exc:
@@ -608,6 +734,7 @@ def apply_video_asset_rename(
         _append_rename_history(root, plan)
     except Exception as exc:
         warnings.append(f"Assets were renamed, but rename history could not be saved: {exc}")
+    report("Finalizing rename", 1, 1, "Preparing incremental asset refresh")
 
     return {
         "ok": True,
@@ -615,6 +742,7 @@ def apply_video_asset_rename(
         "count": len(plan.items),
         "mapping": [item.to_dict() for item in plan.items],
         "manifestFilesUpdated": manifest_count,
+        "sourceManifestFilesMoved": moved_manifest_count,
         "tjaFilesUpdated": tja_count,
         "thumbnailFilesRegenerated": 0,
         "warnings": warnings,

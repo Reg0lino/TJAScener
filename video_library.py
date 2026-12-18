@@ -314,44 +314,76 @@ class VideoLibraryIndex:
                 ON CONFLICT(relative_path) DO UPDATE SET asset_type_override=excluded.asset_type_override
             """, (relative_path, asset_type))
 
-    def build_asset(self, path: Path) -> VideoAsset:
+    def get_all_cached(self) -> dict[str, dict]:
+        """Read the complete metadata cache with one SQLite connection."""
+        with self._connection() as connection:
+            return {
+                str(row["relative_path"]): dict(row)
+                for row in connection.execute("SELECT * FROM assets")
+            }
+
+    def build_asset(
+        self,
+        path: Path,
+        *,
+        cached_rows: dict[str, dict] | None = None,
+        force_probe: bool = False,
+    ) -> VideoAsset:
         relative_path = path.relative_to(self.root).as_posix()
         stat = path.stat()
-        row = self.get_cached(relative_path)
-        if row is None or row["size_bytes"] != stat.st_size or row["mtime_ns"] != stat.st_mtime_ns:
+        if cached_rows is None:
+            cached = self.get_cached(relative_path)
+            row = dict(cached) if cached is not None else {}
+        else:
+            row = dict(cached_rows.get(relative_path) or {})
+
+        stale = (
+            force_probe
+            or not row
+            or row.get("size_bytes") != stat.st_size
+            or row.get("mtime_ns") != stat.st_mtime_ns
+        )
+        if stale:
             data = probe_video(path)
             self.upsert_probe(relative_path, stat.st_size, stat.st_mtime_ns, data)
-            row = self.get_cached(relative_path)
-        if row is None:
-            raise VideoLibraryError(f"Could not index video: {path}")
+            row.update({
+                "relative_path": relative_path,
+                "size_bytes": stat.st_size,
+                "mtime_ns": stat.st_mtime_ns,
+                "duration": data.get("duration"),
+                "width": data.get("width"),
+                "height": data.get("height"),
+                "fps": data.get("fps", ""),
+                "codec": data.get("codec", ""),
+                "probe_error": data.get("error", ""),
+            })
+
         collection, inferred_asset_type = classify_asset(relative_path)
-        asset_type = (row["asset_type_override"] or inferred_asset_type) if "asset_type_override" in row.keys() else inferred_asset_type
+        asset_type = row.get("asset_type_override") or inferred_asset_type
         try:
-            tags = tuple(json.loads(row["tags_json"] or "[]"))
+            tags = tuple(json.loads(row.get("tags_json") or "[]"))
         except (TypeError, json.JSONDecodeError):
             tags = ()
-        thumb = Path(row["thumbnail_path"]) if row["thumbnail_path"] else None
+        thumb = Path(row["thumbnail_path"]) if row.get("thumbnail_path") else None
         if thumb and not thumb.is_file():
             thumb = None
         return VideoAsset(
             path=path, relative_path=relative_path, collection=collection,
             asset_type=asset_type, size_bytes=stat.st_size,
-            duration_seconds=row["duration"], width=row["width"], height=row["height"],
-            fps=row["fps"] or "", codec=row["codec"] or "", tags=tags,
-            thumbnail_path=thumb, probe_error=row["probe_error"] or "",
-            display_name=row["display_name"] or "",
+            duration_seconds=row.get("duration"), width=row.get("width"), height=row.get("height"),
+            thumbnail_path=thumb, fps=row.get("fps") or "", codec=row.get("codec") or "",
+            tags=tags, probe_error=row.get("probe_error") or "",
+            display_name=row.get("display_name") or "",
         )
 
     def scan(self, progress: Callable[[int, int, str], None] | None = None, *, force_probe: bool = False) -> list[VideoAsset]:
+        """Scan files while loading cached metadata in one database read."""
         paths = discover_video_files(self.root)
+        cached_rows = self.get_all_cached()
         records: list[VideoAsset] = []
         total = len(paths)
         for index, path in enumerate(paths, start=1):
-            if force_probe:
-                relative = path.relative_to(self.root).as_posix()
-                stat = path.stat()
-                self.upsert_probe(relative, stat.st_size, stat.st_mtime_ns, probe_video(path))
-            records.append(self.build_asset(path))
+            records.append(self.build_asset(path, cached_rows=cached_rows, force_probe=force_probe))
             if progress:
                 progress(index, total, path.name)
         return records

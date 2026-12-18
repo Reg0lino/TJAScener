@@ -745,27 +745,10 @@ ApplicationWindow {
             showNotice("Rename failed", result.error || "The files could not be renamed.")
             return
         }
-
-        const pathMap = Object.create(null)
-        for (let i = 0; i < (result.mapping || []).length; ++i) {
-            const item = result.mapping[i]
-            pathMap[String(item.oldPath)] = String(item.newPath)
+        if (result.started === true) {
+            assetRenameReviewDialog.close()
+            return
         }
-        function remapSelection(ids) {
-            return ids.map(function(id) { return pathMap[String(id)] || id })
-        }
-        selectedVisualizerIds = remapSelection(selectedVisualizerIds)
-        selectedChopIds = remapSelection(selectedChopIds)
-        collectionFilter = "All collections"
-        studio.saveString("filters/collection", collectionFilter)
-        refreshAssetResults()
-        assetRenameReviewDialog.close()
-        showNotice(
-            "Video assets renamed",
-            result.count + " file(s) renamed. Existing thumbnails were reused; "
-            + (result.tjaFilesUpdated || 0) + " TJA reference(s) updated."
-            + ((result.warnings && result.warnings.length) ? "\n\nWarnings:\n• " + result.warnings.join("\n• ") : "")
-        )
     }
 
     function openSongTagEditor() {
@@ -1299,7 +1282,36 @@ ApplicationWindow {
             studio.setStatus("Scanning songs " + current + " / " + total + " · " + name)
         }
         function onVideoScanProgress(current, total, name) {
-            studio.setStatus("Indexing videos / thumbnails " + current + " / " + total + " · " + name)
+            studio.setStatus("Video library scan " + current + " / " + total + " · " + name)
+        }
+        function onVideoAssetRenameCompleted(resultJson) {
+            let result = {}
+            try { result = JSON.parse(resultJson) } catch (error) {
+                window.showNotice("Rename completed", "The files were renamed, but the completion summary could not be read: " + error)
+                return
+            }
+            const pathMap = Object.create(null)
+            for (let i = 0; i < (result.mapping || []).length; ++i) {
+                const item = result.mapping[i]
+                pathMap[String(item.oldPath)] = String(item.newPath)
+            }
+            function remapSelection(ids) {
+                return ids.map(function(id) { return pathMap[String(id)] || id })
+            }
+            selectedVisualizerIds = remapSelection(selectedVisualizerIds)
+            selectedChopIds = remapSelection(selectedChopIds)
+            collectionFilter = "All collections"
+            studio.saveString("filters/collection", collectionFilter)
+            window.showNotice(
+                "Video assets renamed",
+                result.count + " file(s) renamed. Existing thumbnails were reused; "
+                + (result.sourceManifestFilesMoved || 0) + " source manifest(s) preserved; "
+                + (result.tjaFilesUpdated || 0) + " TJA reference(s) updated."
+                + ((result.warnings && result.warnings.length) ? "\n\nWarnings:\n• " + result.warnings.join("\n• ") : "")
+            )
+        }
+        function onVideoAssetRenameFailed(message) {
+            window.showNotice("Video asset rename failed", message)
         }
         function onTjaEditCompleted(summaryJson) {
             try {
@@ -2040,17 +2052,79 @@ ApplicationWindow {
 
         Rectangle {
             Layout.fillWidth: true
-            Layout.preferredHeight: window.p(29)
+            Layout.preferredHeight: studio.batchOperationActive ? window.p(48) : window.p(38)
             radius: 0
             color: "#000000"
-            RowLayout {
+            ColumnLayout {
                 anchors.fill: parent
                 anchors.leftMargin: window.p(10)
                 anchors.rightMargin: window.p(10)
-                Text { text: studio.statusMessage; color: "#898989"; font.pixelSize: window.p(9); elide: Text.ElideRight; Layout.fillWidth: true }
-                Text { text: "Assignment plans and UI preferences persist locally"; color: "#637382"; font.pixelSize: window.p(8) }
+                anchors.topMargin: window.p(3)
+                anchors.bottomMargin: window.p(3)
+                spacing: window.p(2)
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    Text {
+                        text: studio.batchOperationActive
+                            ? "WORKING · " + studio.batchOperationTitle
+                            : studio.statusMessage
+                        color: studio.batchOperationActive ? window.accentPrimary : "#C8C8C8"
+                        font.pixelSize: window.p(18)
+                        font.bold: studio.batchOperationActive
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                    Text {
+                        visible: studio.batchOperationActive
+                        text: studio.batchOperationTotal > 0
+                            ? studio.batchOperationCurrent.toLocaleString() + " / " + studio.batchOperationTotal.toLocaleString()
+                            : "IN PROGRESS"
+                        color: "#E0E0E0"
+                        font.pixelSize: window.p(12)
+                        font.bold: true
+                    }
+                    Text {
+                        visible: !studio.batchOperationActive
+                        text: "Assignment plans and UI preferences persist locally"
+                        color: "#8795A1"
+                        font.pixelSize: window.p(12)
+                    }
+                }
+                RowLayout {
+                    visible: studio.batchOperationActive
+                    Layout.fillWidth: true
+                    spacing: window.p(8)
+                    Text {
+                        text: studio.batchOperationStage + (studio.batchOperationDetail.length ? " · " + studio.batchOperationDetail : "")
+                        color: "#AAB7C2"
+                        font.pixelSize: window.p(11)
+                        elide: Text.ElideRight
+                        Layout.fillWidth: true
+                    }
+                    Text {
+                        text: studio.batchOperationPercent >= 0 ? studio.batchOperationPercent + "%" : ""
+                        color: window.accentSecondary
+                        font.pixelSize: window.p(11)
+                        font.bold: true
+                    }
+                }
+                Rectangle {
+                    visible: studio.batchOperationActive
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: window.p(5)
+                    color: "#202020"
+                    Rectangle {
+                        height: parent.height
+                        width: studio.batchOperationPercent >= 0
+                            ? parent.width * Math.max(0, Math.min(100, studio.batchOperationPercent)) / 100
+                            : parent.width * 0.08
+                        color: window.accentSecondary
+                    }
+                }
             }
         }
+
     }
 
     ExportOptionsDialog {
