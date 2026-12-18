@@ -10,7 +10,6 @@ import json
 import os
 import re
 import shutil
-import sqlite3
 import tempfile
 import uuid
 from dataclasses import dataclass
@@ -409,10 +408,8 @@ def _rewrite_tja_assignments(
 
 def _remap_index_rows(root: Path, items: tuple[RenameItem, ...]) -> None:
     index = VideoLibraryIndex(root)
-    database = index.database_path
     rows: dict[str, dict[str, Any]] = {}
-    with sqlite3.connect(database, timeout=30) as connection:
-        connection.row_factory = sqlite3.Row
+    with index._connection() as connection:
         columns = [row[1] for row in connection.execute("PRAGMA table_info(assets)")]
         for item in items:
             row = connection.execute(
@@ -461,7 +458,6 @@ def _remap_index_rows(root: Path, items: tuple[RenameItem, ...]) -> None:
                 f"INSERT OR REPLACE INTO assets ({quoted}) VALUES ({placeholders})",
                 [data[name] for name in names],
             )
-        connection.commit()
 
 
 def _remap_favorites(favorites_path: Path | str | None, mapping: dict[str, str]) -> None:
