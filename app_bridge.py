@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import uuid
 from pathlib import Path
 from threading import Event
 
@@ -12,6 +13,10 @@ from quiet_processes import configure_qprocess_no_console
 from studio_data import scan_song_rows, scan_video_rows, scan_video_collection_rows, validated_video_relative_paths, probe_audio_duration_seconds
 from scene_presets import scene_presets_json
 from video_library import VideoLibraryIndex
+from video_asset_rename import (
+    VideoAssetRenamePlan, VideoAssetRenameError,
+    build_video_asset_rename_plan, apply_video_asset_rename,
+)
 from studio_metadata import SongTagStore
 from tja_metadata_engine import update_song_metadata_files, clear_song_assignment_files
 from song_index import SongIndexStore
@@ -94,6 +99,7 @@ class StudioBridge(QObject):
         self._favorites = FavoritesStore(app_data / "favorites.json")
         self._song_rows_cache: list[dict] = []
         self._video_rows_cache: list[dict] = []
+        self._pending_asset_renames: dict[str, VideoAssetRenamePlan] = {}
         self._song_folder_tree_model = SongFolderTreeModel(self)
         self._game_favorites_report: dict = {}
         self._audio_duration_cache: dict[tuple[str, int, int], float] = {}
@@ -798,6 +804,90 @@ class StudioBridge(QObject):
             self._set_status(
                 f"Assignment cancelled. {len(prepared.generated_paths)} generated media file(s) were retained in Generated_Reels for reuse."
             )
+
+    @Slot("QVariantList", str, result=str)
+    def previewVideoAssetRename(self, relative_paths, new_name: str) -> str:
+        """Return a reviewable rename plan without changing any files."""
+        if not self.videosConfigured:
+            return json.dumps({"ok": False, "error": "VideoLibrary folder is not configured"})
+        if self._video_scanning or self._chop_running or self._export_running or self._tja_edit_running:
+            return json.dumps({"ok": False, "error": "Wait for active scanning, chopping, export, or TJA editing to finish."})
+        try:
+            plan = build_video_asset_rename_plan(self._video_root, list(relative_paths or []), new_name)
+            token = uuid.uuid4().hex
+            self._pending_asset_renames[token] = plan
+            # Keep abandoned review plans bounded during a long Studio session.
+            while len(self._pending_asset_renames) > 12:
+                self._pending_asset_renames.pop(next(iter(self._pending_asset_renames)))
+            return json.dumps(plan.to_preview(token), ensure_ascii=False, separators=(",", ":"))
+        except Exception as exc:
+            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, separators=(",", ":"))
+
+    @Slot(str, str, str, result=str)
+    def applyVideoAssetRename(self, token: str, tags_csv: str, tag_mode: str) -> str:
+        """Apply a reviewed rename, preserve cached thumbnails, and refresh the library."""
+        if self._video_scanning or self._chop_running or self._export_running or self._tja_edit_running:
+            return json.dumps({"ok": False, "error": "Wait for active Studio operations to finish."})
+        plan = self._pending_asset_renames.pop(str(token or ""), None)
+        if plan is None:
+            return json.dumps({"ok": False, "error": "This rename preview expired. Reopen Edit Metadata and review it again."})
+        if Path(plan.library_root).expanduser().resolve() != Path(self._video_root).expanduser().resolve():
+            return json.dumps({"ok": False, "error": "The configured VideoLibrary changed after preview. Reopen Edit Metadata and review again."})
+        try:
+            result = apply_video_asset_rename(
+                plan,
+                songs_root=self._songs_root if self.songsConfigured else None,
+                favorites_path=self._favorites.path,
+            )
+            warnings = list(result.get("warnings") or [])
+            try:
+                index = VideoLibraryIndex(self._video_root)
+                tags_to_apply = list(dict.fromkeys(part.strip() for part in str(tags_csv or "").split(",") if part.strip()))
+                for item in plan.items:
+                    relative_path = item.new_relative_path
+                    row = index.get_cached(relative_path)
+                    existing: list[str] = []
+                    if row:
+                        try:
+                            parsed = json.loads(row["tags_json"] or "[]")
+                            existing = [str(tag) for tag in parsed if isinstance(tag, str)] if isinstance(parsed, list) else []
+                        except (TypeError, ValueError):
+                            existing = []
+                    if tag_mode == "Replace tags":
+                        updated = tags_to_apply
+                    elif tag_mode == "Remove tags":
+                        remove = {tag.casefold() for tag in tags_to_apply}
+                        updated = [tag for tag in existing if tag.casefold() not in remove]
+                    else:
+                        seen = {tag.casefold() for tag in existing}
+                        updated = list(existing)
+                        for tag in tags_to_apply:
+                            if tag.casefold() not in seen:
+                                updated.append(tag)
+                                seen.add(tag.casefold())
+                    index.save_tags(relative_path, updated)
+                self._remember_recent_tags(tags_to_apply)
+            except Exception as exc:
+                warnings.append(f"Files were renamed, but selected tags could not be updated: {exc}")
+            try:
+                self._favorites._data = self._favorites._read()
+                self.favoritesChanged.emit()
+            except Exception as exc:
+                warnings.append(f"Files were renamed, but the in-memory favorites list could not be refreshed: {exc}")
+
+            result["warnings"] = warnings
+            result["ok"] = True
+            self.metadataSaved.emit()
+            self._set_status(
+                f"Renamed {len(plan.items):,} {plan.category_root} asset(s) · existing thumbnail cache preserved · "
+                f"{result.get('tjaFilesUpdated', 0):,} TJA reference(s) updated"
+            )
+            if not self._video_scanning:
+                self.scanVideos()
+            return json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+        except Exception as exc:
+            self._set_status(f"Video asset rename failed: {exc}")
+            return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False, separators=(",", ":"))
 
     @Slot("QVariantList", str, str, str)
     def saveAssetMetadata(self, relative_paths, display_name: str, tags_csv: str, tag_mode: str) -> None:

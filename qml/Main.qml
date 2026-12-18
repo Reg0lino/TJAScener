@@ -89,6 +89,8 @@ ApplicationWindow {
     property var metadataTargetIds: []
     property string metadataName: ""
     property string metadataTags: ""
+    property bool metadataRenameFiles: false
+    property var metadataRenamePreview: ({})
     property string metadataTagMode: "Add tags"
     property var songTagTargetIds: []
     property string songTagsCsv: ""
@@ -708,13 +710,62 @@ ApplicationWindow {
         metadataName = first ? first.title : ""
         metadataTags = first ? first.tags : ""
         metadataTagMode = "Add tags"
+        metadataRenameFiles = false
+        metadataRenamePreview = ({})
         metadataDialog.open()
     }
 
     function saveAssetMetadata() {
         if (metadataTargetIds.length === 0) return
+        if (metadataRenameFiles) {
+            const raw = studio.previewVideoAssetRename(metadataTargetIds, metadataName)
+            let preview = {}
+            try { preview = JSON.parse(raw) } catch (error) { preview = { ok: false, error: String(error) } }
+            if (!preview.ok) {
+                showNotice("Rename preview failed", preview.error || "The selected files could not be renamed.")
+                return
+            }
+            metadataRenamePreview = preview
+            metadataDialog.close()
+            assetRenameReviewDialog.open()
+            return
+        }
         studio.saveAssetMetadata(metadataTargetIds, metadataName, metadataTags, metadataTagMode)
         metadataDialog.close()
+    }
+
+    function confirmVideoAssetRename() {
+        const raw = studio.applyVideoAssetRename(
+            String(metadataRenamePreview.token || ""), metadataTags, metadataTagMode
+        )
+        let result = {}
+        try { result = JSON.parse(raw) } catch (error) { result = { ok: false, error: String(error) } }
+        if (!result.ok) {
+            assetRenameReviewDialog.close()
+            showNotice("Rename failed", result.error || "The files could not be renamed.")
+            return
+        }
+
+        const pathMap = Object.create(null)
+        for (let i = 0; i < (result.mapping || []).length; ++i) {
+            const item = result.mapping[i]
+            pathMap[String(item.oldPath)] = String(item.newPath)
+        }
+        function remapSelection(ids) {
+            return ids.map(function(id) { return pathMap[String(id)] || id })
+        }
+        selectedVisualizerIds = remapSelection(selectedVisualizerIds)
+        selectedChopIds = remapSelection(selectedChopIds)
+        collectionFilter = "All collections"
+        studio.saveString("filters/collection", collectionFilter)
+        refreshAssetResults()
+        assetRenameReviewDialog.close()
+        showNotice(
+            "Video assets renamed",
+            result.count + " file(s) renamed. Existing thumbnails were reused; "
+            + (result.tjaFilesUpdated || 0) + " TJA reference(s) updated."
+            + ((result.warnings && result.warnings.length) ? "\n\nWarnings:\n• " + result.warnings.join("\n• ") : "")
+        )
     }
 
     function openSongTagEditor() {
@@ -2596,16 +2647,39 @@ ApplicationWindow {
             spacing: window.p(12)
             Text { text: "EDIT SELECTED ASSETS"; color: "#EEEEEE"; font.pixelSize: window.p(15); font.bold: true }
             Text {
-                text: window.metadataTargetIds.length === 1 ? "Change the app-only display name and tags. The source filename will not change." : window.metadataTargetIds.length + " assets selected · display name is available only for a single asset."
+                text: window.metadataRenameFiles
+                    ? (window.metadataTargetIds.length === 1
+                        ? "Rename the actual video file and synchronize its in-app name. The extension and collection stay the same."
+                        : "Rename and consolidate the selected videos into a new collection. Files receive sequential names in natural source order.")
+                    : (window.metadataTargetIds.length === 1
+                        ? "Change the app-only display name and tags. The source filename will not change."
+                        : window.metadataTargetIds.length + " assets selected · display name is available only for a single asset unless file renaming is enabled.")
                 color: "#A9B6C1"; font.pixelSize: window.p(10); wrapMode: Text.WordWrap; Layout.fillWidth: true
             }
-            Text { text: "Display name"; color: "#DEDEDE"; font.pixelSize: window.p(10); font.bold: true }
+            CheckBox {
+                visible: window.currentAssetTab === "Visualizers" || window.currentAssetTab === "Chops"
+                checked: window.metadataRenameFiles
+                text: window.metadataTargetIds.length > 1
+                    ? "Rename files and consolidate into a new collection"
+                    : "Rename source file and synchronize its in-app name"
+                onToggled: window.metadataRenameFiles = checked
+                palette.text: "#E0E0E0"
+                font.pixelSize: window.p(10)
+            }
+            Text {
+                text: window.metadataRenameFiles
+                    ? (window.metadataTargetIds.length > 1 ? "New collection name / filename prefix" : "New filename (extension preserved)")
+                    : "Display name (app only)"
+                color: "#DEDEDE"; font.pixelSize: window.p(10); font.bold: true
+            }
             TextField {
                 id: metadataNameField
                 Layout.fillWidth: true
-                enabled: window.metadataTargetIds.length === 1
+                enabled: window.metadataTargetIds.length === 1 || window.metadataRenameFiles
                 text: window.metadataName
-                placeholderText: "Friendly name (leave blank to use filename)"
+                placeholderText: window.metadataRenameFiles
+                    ? (window.metadataTargetIds.length > 1 ? "Example: Weird Aesthetics" : "Example: Industrial_Glitch")
+                    : "Friendly name (leave blank to use filename)"
                 onTextEdited: window.metadataName = text
                 color: "#E8E8E8"
                 background: Rectangle { radius: 0; color: "#040404"; border.color: metadataNameField.activeFocus ? "#FCE92B" : "#292929" }
@@ -2650,9 +2724,84 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
                 Button { text: "Cancel"; onClicked: metadataDialog.close() }
                 Button {
-                    text: "Save metadata"
+                    text: window.metadataRenameFiles ? "REVIEW RENAME" : "Save metadata"
                     onClicked: window.saveAssetMetadata()
                     background: Rectangle { radius: 0; color: "#FCE92B" }
+                    contentItem: Text { text: parent.text; color: "#000000"; font.pixelSize: window.p(10); font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: assetRenameReviewDialog
+        modal: true
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(window.p(680), window.width - window.p(48))
+        height: Math.min(window.p(620), window.height - window.p(48))
+        title: "Review video asset rename"
+        standardButtons: Dialog.NoButton
+        closePolicy: Popup.NoAutoClose
+        background: Rectangle { radius: 0; color: "#080808"; border.color: "#40A7FF"; border.width: 1 }
+        contentItem: ColumnLayout {
+            spacing: window.p(11)
+            Text { text: "RENAME REVIEW / NO FILES CHANGED YET"; color: "#40A7FF"; font.pixelSize: window.p(14); font.bold: true }
+            Text {
+                text: (window.metadataRenamePreview.sourceCount || 0) + " asset(s) · "
+                    + (window.metadataRenamePreview.category || "Video Library")
+                    + (window.metadataRenamePreview.destinationCollection
+                        ? " → " + window.metadataRenamePreview.destinationCollection : " · existing collection retained")
+                color: "#E0E0E0"; font.pixelSize: window.p(11); wrapMode: Text.WordWrap; Layout.fillWidth: true
+            }
+            Text {
+                text: window.metadataRenamePreview.isBulk
+                    ? "All selected files will be moved into one new collection and numbered from 001. Existing files will not be overwritten."
+                    : "The selected file will be renamed in its current collection. Its original extension is retained."
+                color: "#9AA7B2"; font.pixelSize: window.p(10); wrapMode: Text.WordWrap; Layout.fillWidth: true
+            }
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                color: "#030303"
+                border.color: "#292929"
+                ScrollView {
+                    anchors.fill: parent
+                    anchors.margins: window.p(8)
+                    clip: true
+                    ColumnLayout {
+                        width: parent.width
+                        spacing: window.p(5)
+                        Repeater {
+                            model: (window.metadataRenamePreview.entries || []).slice(0, 80)
+                            delegate: ColumnLayout {
+                                required property var modelData
+                                Layout.fillWidth: true
+                                spacing: window.p(2)
+                                Text { text: modelData.oldPath; color: "#898989"; font.pixelSize: window.p(8); wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+                                Text { text: "→  " + modelData.newPath; color: "#DCE8F0"; font.pixelSize: window.p(9); wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
+                                Rectangle { Layout.fillWidth: true; height: 1; color: "#202020" }
+                            }
+                        }
+                        Text {
+                            visible: (window.metadataRenamePreview.entries || []).length > 80
+                            text: "… plus " + ((window.metadataRenamePreview.entries || []).length - 80) + " more file(s)"
+                            color: "#888888"; font.pixelSize: window.p(9)
+                        }
+                    }
+                }
+            }
+            Text {
+                text: "Existing thumbnails, tags and cached technical metadata will be retained. Matching path references in manifests, favorites and identifiable TJA BGMOVIE assignments will be updated. Ambiguous bare filenames will be reported rather than guessed."
+                color: "#8CFF60"; font.pixelSize: window.p(9); wrapMode: Text.WordWrap; Layout.fillWidth: true
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                Item { Layout.fillWidth: true }
+                Button { text: "BACK"; onClicked: assetRenameReviewDialog.close() }
+                Button {
+                    text: "CONFIRM RENAME"
+                    onClicked: window.confirmVideoAssetRename()
+                    background: Rectangle { radius: 0; color: "#40A7FF"; border.color: "#40A7FF" }
                     contentItem: Text { text: parent.text; color: "#000000"; font.pixelSize: window.p(10); font.bold: true; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 }
             }
