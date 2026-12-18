@@ -32,23 +32,35 @@ def popen_hidden(*popenargs: Any, **kwargs: Any) -> subprocess.Popen:
 
 
 def configure_qprocess_no_console(process: Any) -> bool:
-    """Force a Qt QProcess child to use CREATE_NO_WINDOW on Windows."""
+    """Apply CREATE_NO_WINDOW when this PySide6 build exposes the Qt hook.
+
+    Some PySide6 builds omit QProcess.setCreateProcessArgumentsModifier even
+    though the corresponding Qt API is documented. Do not make process launch
+    fail in that case: QProcess can still run normally, but Windows may show or
+    reuse a console window for the child process.
+
+    Returns True when the no-console modifier was installed, otherwise False.
+    """
     if os.name != "nt":
         return False
 
     setter = getattr(process, "setCreateProcessArgumentsModifier", None)
     if not callable(setter):
-        raise RuntimeError(
-            "This PySide6 build does not expose QProcess.setCreateProcessArgumentsModifier; "
-            "update PySide6 to a current Qt 6 build."
-        )
+        return False
 
     def hide_console(arguments: Any) -> None:
         arguments.flags = int(arguments.flags) | _CREATE_NO_WINDOW
 
-    setter(hide_console)
+    try:
+        setter(hide_console)
+    except (AttributeError, NotImplementedError, TypeError):
+        # Binding exists but is not usable in this particular Qt/PySide build.
+        return False
+
     try:
         process._tjascener_create_process_modifier = hide_console
     except (AttributeError, TypeError):
+        # Keep the callback alive where possible; some wrapped Qt objects do not
+        # allow arbitrary Python attributes.
         pass
     return True

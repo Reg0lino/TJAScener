@@ -16,6 +16,10 @@ class FakeQProcess:
         self.callback = callback
 
 
+class FakeQProcessWithoutModifier:
+    """Mimics PySide6 builds that omit the Windows modifier binding."""
+
+
 class QuietProcessV02Tests(unittest.TestCase):
     def test_qprocess_modifier_adds_no_console_flag_and_preserves_existing_flags(self):
         process = FakeQProcess()
@@ -35,10 +39,20 @@ class QuietProcessV02Tests(unittest.TestCase):
         self.assertFalse(configured)
         self.assertFalse(hasattr(process, "callback"))
 
-    def test_missing_qprocess_modifier_is_reported_on_windows(self):
+    def test_missing_qprocess_modifier_falls_back_without_raising(self):
+        process = FakeQProcessWithoutModifier()
         with patch.object(quiet_processes.os, "name", "nt"):
-            with self.assertRaisesRegex(RuntimeError, "setCreateProcessArgumentsModifier"):
-                quiet_processes.configure_qprocess_no_console(object())
+            configured = quiet_processes.configure_qprocess_no_console(process)
+        self.assertFalse(configured)
+
+    def test_qprocess_modifier_that_rejects_callback_falls_back_without_raising(self):
+        class RejectingQProcess:
+            def setCreateProcessArgumentsModifier(self, callback):
+                raise NotImplementedError("not supported by this binding")
+
+        with patch.object(quiet_processes.os, "name", "nt"):
+            configured = quiet_processes.configure_qprocess_no_console(RejectingQProcess())
+        self.assertFalse(configured)
 
     def test_run_hidden_adds_no_console_flag(self):
         with patch.object(quiet_processes.os, "name", "nt"), patch.object(
